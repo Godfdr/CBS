@@ -1,0 +1,119 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/cbs/core/api/rest/handlers"
+	"github.com/cbs/core/api/rest/router"
+	"github.com/cbs/core/config"
+	"github.com/cbs/core/internal/identity/commands"
+	"github.com/cbs/core/internal/identity/projections"
+	"github.com/cbs/core/internal/identity/repository"
+	"github.com/cbs/core/pkg/eventstore"
+	"github.com/cbs/core/pkg/logger"
+	"github.com/cbs/core/pkg/postgres"
+	"github.com/cbs/core/pkg/redis"
+	"github.com/rs/zerolog/log"
+)
+
+func main() {
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
+		os.Exit(1)
+	}
+
+	logger.Init(logger.Config{Level: cfg.Logger.Level, Pretty: cfg.Logger.Pretty})
+	log.Info().Msg("CBS Core Banking System starting")
+
+	ctx := context.Background()
+
+	// ── Infrastructure ────────────────────────────────────────────────────
+	log.Info().Msg("connecting to PostgreSQL")
+	db, err := postgres.Connect(ctx, postgres.Config{
+		Host: cfg.Postgres.Host, Port: cfg.Postgres.Port,
+		Database: cfg.Postgres.Database, User: cfg.Postgres.User,
+		Password: cfg.Postgres.Password, SSLMode: cfg.Postgres.SSLMode,
+		MaxConns: cfg.Postgres.MaxConns, MinConns: cfg.Postgres.MinConns,
+	})
+	if err != nil {
+		log.Fatal().Err(err).Msg("PostgreSQL connection failed")
+	}
+	defer db.Close()
+	log.Info().Msg("PostgreSQL connected")
+
+	log.Info().Msg("connecting to Redis")
+	rdb, err := redis.Connect(ctx, redis.Config{
+		Host: cfg.Redis.Host, Port: cfg.Redis.Port,
+		Password: cfg.Redis.Password, DB: cfg.Redis.DB,
+	})
+	if err != nil {
+		log.Fatal().Err(err).Msg("Redis connection failed")
+	}
+	log.Info().Msg("Redis connected")
+
+	log.Info().Str("dsn", cfg.EventStore.ConnectionString).Msg("connecting to EventStoreDB")
+	es, err := eventstore.Connect(eventstore.Config{
+		ConnectionString: cfg.EventStore.ConnectionString,
+	})
+	if err != nil {
+		log.Fatal().Err(err).Msg("EventStoreDB connection failed")
+	}
+	log.Info().Msg("EventStoreDB connected")
+
+	// ── Identity bounded context (Phase 2) ────────────────────────────────
+	customerRepo   := repository.NewCustomerRepository(es, db)
+	cifGenerator   := repository.NewCIFGenerator(db)
+	customerProj   := projections.NewCustomerProjection(db)
+
+	createCustomer := commands.NewCreateCustomerHandler(customerRepo, customerProj, cifGenerator, rdb)
+	updateKYC      := commands.NewUpdateKYCHandler(customerRepo, customerProj)
+	freezeCustomer := commands.NewFreezeCustomerHandler(customerRepo, customerProj)
+
+	// ── HTTP handlers ─────────────────────────────────────────────────────
+	healthCheckers := map[string]handlers.HealthChecker{
+		"postgres":   db,
+		"redis":      rdb,
+		"eventstore": es,
+	}
+	healthHandler   := handlers.NewHealthHandler(healthCheckers)
+	customerHandler := handlers.NewCustomerHandler(createCustomer, updateKYC, freezeCustomer, customerProj)
+
+	// ── Router ────────────────────────────────────────────────────────────
+	httpRouter := router.New(healthHandler, customerHandler)
+
+	// ── HTTP Server ───────────────────────────────────────────────────────
+	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
+	srv := &http.Server{
+		Addr:         addr,
+		Handler:      httpRouter,
+		ReadTimeout:  time.Duration(cfg.Server.ReadTimeout) * time.Second,
+		WriteTimeout: time.Duration(cfg.Server.WriteTimeout) * time.Second,
+		IdleTimeout:  120 * time.Second,
+	}
+
+	shutdownCh := make(chan os.Signal, 1)
+	signal.Notify(shutdownCh, syscall.SIGINT, syscall.SIGTERM)
+
+	go func() {
+		log.Info().Str("addr", addr).Msg("CBS API listening")
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatal().Err(err).Msg("server error")
+		}
+	}()
+
+	<-shutdownCh
+	log.Info().Msg("shutdown signal received — draining")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Error().Err(err).Msg("shutdown error")
+	}
+	log.Info().Msg("CBS stopped cleanly")
+}

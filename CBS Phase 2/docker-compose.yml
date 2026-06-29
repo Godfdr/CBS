@@ -1,0 +1,217 @@
+# =============================================================================
+# CBS Core Banking System — Docker Compose
+# Run: docker-compose up -d
+# Stop: docker-compose down
+# Logs: docker-compose logs -f cbs-api
+# =============================================================================
+
+version: '3.9'
+
+services:
+
+  # ── PostgreSQL ────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: cbs-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB:       cbs
+      POSTGRES_USER:     cbs
+      POSTGRES_PASSWORD: cbs_secret
+    ports:
+      - "5432:5432"
+    volumes:
+      - cbs_postgres_data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro   # auto-run migrations on first start
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cbs -d cbs"]
+      interval: 10s
+      timeout:  5s
+      retries:  5
+    networks:
+      - cbs-net
+
+  # ── Redis ─────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: cbs-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    ports:
+      - "6379:6379"
+    volumes:
+      - cbs_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout:  5s
+      retries:  5
+    networks:
+      - cbs-net
+
+  # ── EventStoreDB ──────────────────────────────────────────────────────────
+  eventstore:
+    image: eventstore/eventstore:24.2.0-bookworm-slim
+    container_name: cbs-eventstore
+    restart: unless-stopped
+    environment:
+      EVENTSTORE_CLUSTER_SIZE:         1
+      EVENTSTORE_RUN_PROJECTIONS:      All
+      EVENTSTORE_START_STANDARD_PROJECTIONS: true
+      EVENTSTORE_INSECURE:             true   # TLS off for demo (enable in prod)
+      EVENTSTORE_ENABLE_ATOM_PUB_OVER_HTTP: true
+    ports:
+      - "2113:2113"   # HTTP Admin UI
+      - "1113:1113"   # TCP client (legacy)
+    volumes:
+      - cbs_eventstore_data:/var/lib/eventstore
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:2113/health/live || exit 1"]
+      interval: 15s
+      timeout:  10s
+      retries:  10
+      start_period: 30s
+    networks:
+      - cbs-net
+
+  # ── Zookeeper (Kafka dependency) ──────────────────────────────────────────
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.1
+    container_name: cbs-zookeeper
+    restart: unless-stopped
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME:   2000
+    volumes:
+      - cbs_zookeeper_data:/var/lib/zookeeper/data
+      - cbs_zookeeper_log:/var/lib/zookeeper/log
+    healthcheck:
+      test: ["CMD-SHELL", "echo srvr | nc localhost 2181 | grep Mode"]
+      interval: 10s
+      timeout:  5s
+      retries:  10
+    networks:
+      - cbs-net
+
+  # ── Kafka ─────────────────────────────────────────────────────────────────
+  kafka:
+    image: confluentinc/cp-kafka:7.6.1
+    container_name: cbs-kafka
+    restart: unless-stopped
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    environment:
+      KAFKA_BROKER_ID:                        1
+      KAFKA_ZOOKEEPER_CONNECT:                zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS:             PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP:   PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME:       PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE:        false  # topics created explicitly in scripts
+      KAFKA_LOG_RETENTION_HOURS:              168    # 7 days
+    ports:
+      - "9092:9092"
+    volumes:
+      - cbs_kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list"]
+      interval: 15s
+      timeout:  10s
+      retries:  10
+      start_period: 30s
+    networks:
+      - cbs-net
+
+  # ── Kafka UI ──────────────────────────────────────────────────────────────
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: cbs-kafka-ui
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME:            cbs-cluster
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+      KAFKA_CLUSTERS_0_ZOOKEEPER:       zookeeper:2181
+    ports:
+      - "8080:8080"
+    networks:
+      - cbs-net
+
+  # ── Kafka topic initialisation ────────────────────────────────────────────
+  kafka-init:
+    image: confluentinc/cp-kafka:7.6.1
+    container_name: cbs-kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    command: |
+      bash -c "
+        echo 'Creating CBS Kafka topics...'
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic cbs.identity.events        --partitions 3 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic cbs.accounts.events        --partitions 3 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic cbs.ledger.events          --partitions 6 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic cbs.transactions.events    --partitions 6 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic cbs.payments.events        --partitions 3 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic cbs.products.events        --partitions 1 --replication-factor 1
+        kafka-topics --bootstrap-server kafka:29092 --list
+        echo 'All CBS Kafka topics created.'
+      "
+    networks:
+      - cbs-net
+
+  # ── CBS API ───────────────────────────────────────────────────────────────
+  cbs-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cbs-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      eventstore:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      CBS_SERVER_HOST:                    0.0.0.0
+      CBS_SERVER_PORT:                    8000
+      CBS_POSTGRES_HOST:                  postgres
+      CBS_POSTGRES_PORT:                  5432
+      CBS_POSTGRES_DATABASE:              cbs
+      CBS_POSTGRES_USER:                  cbs
+      CBS_POSTGRES_PASSWORD:              cbs_secret
+      CBS_POSTGRES_SSL_MODE:              disable
+      CBS_REDIS_HOST:                     redis
+      CBS_REDIS_PORT:                     6379
+      CBS_EVENTSTORE_CONNECTION_STRING:   esdb://eventstore:2113?tls=false
+      CBS_KAFKA_BROKERS:                  kafka:29092
+      CBS_KAFKA_GROUP_ID:                 cbs-core
+      CBS_LOGGER_LEVEL:                   info
+      CBS_LOGGER_PRETTY:                  "false"
+      CBS_TELEMETRY_ENABLED:              "true"
+      CBS_TELEMETRY_SERVICE_NAME:         cbs-core
+    ports:
+      - "8000:8000"
+    networks:
+      - cbs-net
+
+# ── Volumes ────────────────────────────────────────────────────────────────
+volumes:
+  cbs_postgres_data:
+  cbs_redis_data:
+  cbs_eventstore_data:
+  cbs_zookeeper_data:
+  cbs_zookeeper_log:
+  cbs_kafka_data:
+
+# ── Networks ───────────────────────────────────────────────────────────────
+networks:
+  cbs-net:
+    driver: bridge
