@@ -38,7 +38,7 @@ func (r *EntryRepository) Save(ctx context.Context, e *aggregate.LedgerEntry) er
 	if e.Version() == int64(len(pending)) {
 		expectedVersion = esdb.NoStream{}
 	} else {
-		expectedVersion = esdb.Revision(uint64(e.Version()) - uint64(len(pending)))
+		expectedVersion = esdb.Revision(uint64(e.Version()) - uint64(len(pending)) - 1)
 	}
 
 	esEvents := make([]eventstore.EventData, 0, len(pending))

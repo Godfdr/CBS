@@ -42,8 +42,9 @@ func (r *CustomerRepository) Save(ctx context.Context, c *aggregate.Customer) er
 		// This is a new aggregate — stream must not exist
 		expectedVersion = esdb.NoStream{}
 	} else {
-		// Existing aggregate — expect current version minus new events
-		expectedVersion = esdb.Revision(uint64(c.Version()) - uint64(len(pending)))
+		// Existing aggregate — expect the last written revision (0-indexed),
+		// i.e. version before these pending events, minus one.
+		expectedVersion = esdb.Revision(uint64(c.Version()) - uint64(len(pending)) - 1)
 	}
 
 	// Build EventStoreDB event payloads
