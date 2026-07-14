@@ -142,6 +142,7 @@ func (e *LedgerEntry) Apply(evt domain.Event) {
 	switch v := evt.(type) {
 	case EntryPosted:
 		*e = v.Entry
+		e.SetID(v.AggID) // Entry's embedded AggregateRoot.id doesn't survive JSON round-trip
 	case EntrySettled_:
 		e.Status = EntrySettled
 		e.PostingDate = v.OccurredAt

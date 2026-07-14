@@ -4,6 +4,7 @@
 package money
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 )
@@ -104,6 +105,27 @@ func (m Money) String() string {
 
 // Kobo returns the raw kobo amount (alias for Amount()).
 func (m Money) Kobo() int64 { return m.amount }
+
+// moneyJSON is the wire format for Money — amount and currency are otherwise
+// unexported, so encoding/json can't see them without this.
+type moneyJSON struct {
+	Amount   int64    `json:"amount"`
+	Currency Currency `json:"currency"`
+}
+
+func (m Money) MarshalJSON() ([]byte, error) {
+	return json.Marshal(moneyJSON{Amount: m.amount, Currency: m.currency})
+}
+
+func (m *Money) UnmarshalJSON(data []byte) error {
+	var v moneyJSON
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	m.amount = v.Amount
+	m.currency = v.Currency
+	return nil
+}
 
 func (m Money) assertSameCurrency(other Money) {
 	if m.currency != other.currency {
