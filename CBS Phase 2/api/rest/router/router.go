@@ -11,7 +11,7 @@ import (
 )
 
 // New constructs the full HTTP router with all routes and middleware.
-func New(health *handlers.HealthHandler, customer *handlers.CustomerHandler, ledger *handlers.LedgerHandler) http.Handler {
+func New(health *handlers.HealthHandler, customer *handlers.CustomerHandler, account *handlers.AccountHandler, ledger *handlers.LedgerHandler) http.Handler {
 	r := chi.NewRouter()
 
 	// ── Global middleware ─────────────────────────────────────────────────
@@ -41,18 +41,19 @@ func New(health *handlers.HealthHandler, customer *handlers.CustomerHandler, led
 			r.Patch("/{id}/kyc", customer.UpdateKYC)
 			r.Post("/{id}/freeze", customer.FreezeCustomer)
 			r.Post("/{id}/unfreeze", customer.UnfreezeCustomer)
-			r.Get("/{id}/accounts", placeholder("list customer accounts — Phase 3"))
+			r.Get("/{id}/accounts", account.ListCustomerAccounts)
 		})
 
-		// ── Accounts (Phase 3) ────────────────────────────────────────
+		// ── Accounts (Phase 3 — LIVE) ──────────────────────────────────
 		r.Route("/accounts", func(r chi.Router) {
-			r.Post("/", placeholder("open account — Phase 3"))
-			r.Get("/", placeholder("list accounts — Phase 3"))
-			r.Get("/{id}", placeholder("get account — Phase 3"))
-			r.Get("/{id}/balance", placeholder("get balance — Phase 5"))
+			r.Post("/", account.OpenAccount)
+			r.Get("/", account.ListAccounts)
+			r.Get("/{id}", account.GetAccount)
+			r.Get("/{id}/balance", account.GetBalance)
 			r.Get("/{id}/entries", ledger.ListAccountEntries)
-			r.Patch("/{id}/limits", placeholder("update limits — Phase 3"))
-			r.Post("/{id}/freeze", placeholder("freeze account — Phase 3"))
+			r.Patch("/{id}/limits", account.UpdateLimits)
+			r.Post("/{id}/freeze", account.FreezeAccount)
+			r.Post("/{id}/unfreeze", account.UnfreezeAccount)
 		})
 
 		// ── Products (Phase 4) ────────────────────────────────────────
