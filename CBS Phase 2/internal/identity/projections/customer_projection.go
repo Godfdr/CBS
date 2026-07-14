@@ -95,7 +95,7 @@ func (p *CustomerProjection) OnKYCStatusUpdated(ctx context.Context, e aggregate
 }
 
 // OnCustomerFrozen handles CustomerFrozen — updates status and freeze metadata.
-func (p *CustomerProjection) OnCustomerFrozen(ctx context.Context, e aggregate.CustomerFrozen, customerID uuid.UUID) error {
+func (p *CustomerProjection) OnCustomerFrozen(ctx context.Context, e aggregate.EvtCustomerFrozen, customerID uuid.UUID) error {
 	query := `
 		UPDATE identity.customers
 		SET status       = 'FROZEN',
@@ -113,7 +113,7 @@ func (p *CustomerProjection) OnCustomerFrozen(ctx context.Context, e aggregate.C
 }
 
 // OnCustomerUnfrozen handles CustomerUnfrozen — reinstates ACTIVE status.
-func (p *CustomerProjection) OnCustomerUnfrozen(ctx context.Context, e aggregate.CustomerUnfrozen, customerID uuid.UUID) error {
+func (p *CustomerProjection) OnCustomerUnfrozen(ctx context.Context, e aggregate.EvtCustomerUnfrozen, customerID uuid.UUID) error {
 	query := `
 		UPDATE identity.customers
 		SET status       = 'ACTIVE',
