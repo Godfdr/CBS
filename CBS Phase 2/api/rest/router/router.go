@@ -11,7 +11,7 @@ import (
 )
 
 // New constructs the full HTTP router with all routes and middleware.
-func New(health *handlers.HealthHandler, customer *handlers.CustomerHandler) http.Handler {
+func New(health *handlers.HealthHandler, customer *handlers.CustomerHandler, ledger *handlers.LedgerHandler) http.Handler {
 	r := chi.NewRouter()
 
 	// ── Global middleware ─────────────────────────────────────────────────
@@ -50,7 +50,7 @@ func New(health *handlers.HealthHandler, customer *handlers.CustomerHandler) htt
 			r.Get("/", placeholder("list accounts — Phase 3"))
 			r.Get("/{id}", placeholder("get account — Phase 3"))
 			r.Get("/{id}/balance", placeholder("get balance — Phase 5"))
-			r.Get("/{id}/entries", placeholder("get ledger entries — Phase 5"))
+			r.Get("/{id}/entries", ledger.ListAccountEntries)
 			r.Patch("/{id}/limits", placeholder("update limits — Phase 3"))
 			r.Post("/{id}/freeze", placeholder("freeze account — Phase 3"))
 		})
@@ -62,10 +62,12 @@ func New(health *handlers.HealthHandler, customer *handlers.CustomerHandler) htt
 			r.Post("/", placeholder("create product — Phase 4"))
 		})
 
-		// ── Ledger (Phase 5) ──────────────────────────────────────────
+		// ── Ledger (Phase 5 — LIVE) ────────────────────────────────────
 		r.Route("/ledger", func(r chi.Router) {
-			r.Get("/trial-balance", placeholder("trial balance — Phase 5"))
-			r.Post("/entries", placeholder("post entries — Phase 5"))
+			r.Get("/trial-balance", ledger.TrialBalance)
+			r.Post("/entries", ledger.PostEntry)
+			r.Get("/entries/{id}", ledger.GetEntry)
+			r.Post("/entries/{id}/settle", ledger.SettleEntry)
 		})
 
 		// ── Transactions (Phase 6) ────────────────────────────────────

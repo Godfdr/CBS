@@ -142,7 +142,6 @@ func isConflict(err error) bool {
 	if err == nil {
 		return false
 	}
-	// EventStoreDB returns a specific error type for wrong expected version
-	_, ok := err.(*esdb.WrongExpectedVersionError)
-	return ok
+	esErr, _ := esdb.FromError(err)
+	return esErr != nil && esErr.IsErrorCode(esdb.ErrorCodeWrongExpectedVersion)
 }

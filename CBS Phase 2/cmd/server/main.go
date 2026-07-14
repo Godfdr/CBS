@@ -15,6 +15,9 @@ import (
 	"github.com/cbs/core/internal/identity/commands"
 	"github.com/cbs/core/internal/identity/projections"
 	"github.com/cbs/core/internal/identity/repository"
+	ledgercommands "github.com/cbs/core/internal/ledger/commands"
+	ledgerprojections "github.com/cbs/core/internal/ledger/projections"
+	ledgerrepository "github.com/cbs/core/internal/ledger/repository"
 	"github.com/cbs/core/pkg/eventstore"
 	"github.com/cbs/core/pkg/logger"
 	"github.com/cbs/core/pkg/postgres"
@@ -76,6 +79,13 @@ func main() {
 	updateKYC      := commands.NewUpdateKYCHandler(customerRepo, customerProj)
 	freezeCustomer := commands.NewFreezeCustomerHandler(customerRepo, customerProj)
 
+	// ── Ledger bounded context (Phase 5) ──────────────────────────────────
+	entryRepo := ledgerrepository.NewEntryRepository(es)
+	entryProj := ledgerprojections.NewEntryProjection(db)
+
+	postEntry   := ledgercommands.NewPostEntryHandler(entryRepo, entryProj, rdb)
+	settleEntry := ledgercommands.NewSettleEntryHandler(entryRepo, entryProj)
+
 	// ── HTTP handlers ─────────────────────────────────────────────────────
 	healthCheckers := map[string]handlers.HealthChecker{
 		"postgres":   db,
@@ -84,9 +94,10 @@ func main() {
 	}
 	healthHandler   := handlers.NewHealthHandler(healthCheckers)
 	customerHandler := handlers.NewCustomerHandler(createCustomer, updateKYC, freezeCustomer, customerProj)
+	ledgerHandler   := handlers.NewLedgerHandler(postEntry, settleEntry, entryProj)
 
 	// ── Router ────────────────────────────────────────────────────────────
-	httpRouter := router.New(healthHandler, customerHandler)
+	httpRouter := router.New(healthHandler, customerHandler, ledgerHandler)
 
 	// ── HTTP Server ───────────────────────────────────────────────────────
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)

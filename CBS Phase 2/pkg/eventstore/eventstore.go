@@ -85,7 +85,7 @@ func (c *Client) AppendToStream(
 		esdbEvents = append(esdbEvents, esdb.EventData{
 			EventID:     e.EventID,
 			EventType:   e.EventType,
-			ContentType: esdb.JsonContentType,
+			ContentType: esdb.ContentTypeJson,
 			Data:        data,
 			Metadata:    meta,
 		})
