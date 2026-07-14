@@ -11,6 +11,9 @@ import (
 
 	"github.com/cbs/core/api/rest/handlers"
 	"github.com/cbs/core/api/rest/router"
+	accountscommands "github.com/cbs/core/internal/accounts/commands"
+	accountsprojections "github.com/cbs/core/internal/accounts/projections"
+	accountsrepository "github.com/cbs/core/internal/accounts/repository"
 	"github.com/cbs/core/config"
 	"github.com/cbs/core/internal/identity/commands"
 	"github.com/cbs/core/internal/identity/projections"
@@ -79,6 +82,17 @@ func main() {
 	updateKYC      := commands.NewUpdateKYCHandler(customerRepo, customerProj)
 	freezeCustomer := commands.NewFreezeCustomerHandler(customerRepo, customerProj)
 
+	// ── Accounts bounded context (Phase 3) ────────────────────────────────
+	accountRepo    := accountsrepository.NewAccountRepository(es)
+	accountNumGen  := accountsrepository.NewAccountNumberGenerator(db)
+	eligibility    := accountsrepository.NewEligibilityChecker(db)
+	accountProj    := accountsprojections.NewAccountProjection(db)
+
+	openAccount     := accountscommands.NewOpenAccountHandler(accountRepo, accountProj, accountNumGen, eligibility, rdb)
+	freezeAccount   := accountscommands.NewFreezeAccountHandler(accountRepo, accountProj)
+	unfreezeAccount := accountscommands.NewUnfreezeAccountHandler(accountRepo, accountProj)
+	updateLimits    := accountscommands.NewUpdateLimitsHandler(accountRepo, accountProj)
+
 	// ── Ledger bounded context (Phase 5) ──────────────────────────────────
 	entryRepo := ledgerrepository.NewEntryRepository(es)
 	entryProj := ledgerprojections.NewEntryProjection(db)
@@ -94,10 +108,11 @@ func main() {
 	}
 	healthHandler   := handlers.NewHealthHandler(healthCheckers)
 	customerHandler := handlers.NewCustomerHandler(createCustomer, updateKYC, freezeCustomer, customerProj)
+	accountHandler  := handlers.NewAccountHandler(openAccount, freezeAccount, unfreezeAccount, updateLimits, accountProj)
 	ledgerHandler   := handlers.NewLedgerHandler(postEntry, settleEntry, entryProj)
 
 	// ── Router ────────────────────────────────────────────────────────────
-	httpRouter := router.New(healthHandler, customerHandler, ledgerHandler)
+	httpRouter := router.New(healthHandler, customerHandler, accountHandler, ledgerHandler)
 
 	// ── HTTP Server ───────────────────────────────────────────────────────
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
