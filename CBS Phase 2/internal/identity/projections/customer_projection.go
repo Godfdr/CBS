@@ -4,12 +4,15 @@ package projections
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/cbs/core/internal/identity/aggregate"
+	cbserrors "github.com/cbs/core/internal/shared/errors"
 	"github.com/cbs/core/pkg/postgres"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // CustomerProjection writes and updates the identity.customers read model.
@@ -71,11 +74,15 @@ func (p *CustomerProjection) OnCustomerCreated(ctx context.Context, e aggregate.
 
 // OnKYCStatusUpdated handles KYCStatusUpdated — updates KYC fields.
 func (p *CustomerProjection) OnKYCStatusUpdated(ctx context.Context, e aggregate.KYCStatusUpdated, customerID uuid.UUID) error {
+	// $6 duplicates $1's value under its own placeholder — reusing $1 inside
+	// the CASE condition made Postgres's extended-protocol type inference
+	// fail with "inconsistent types deduced for parameter $1" (SQLSTATE 42P08),
+	// silently discarded by the caller's non-fatal projection error handling.
 	query := `
 		UPDATE identity.customers
 		SET kyc_status    = $1,
 		    kyc_tier      = $2,
-		    kyc_verified_at = CASE WHEN $1 = 'VERIFIED' THEN $3 ELSE kyc_verified_at END,
+		    kyc_verified_at = CASE WHEN $6 = 'VERIFIED' THEN $3 ELSE kyc_verified_at END,
 		    updated_at    = $3,
 		    version       = version + 1,
 		    last_event_id = $4
@@ -87,6 +94,7 @@ func (p *CustomerProjection) OnKYCStatusUpdated(ctx context.Context, e aggregate
 		e.OccurredAt,
 		uuid.New(),
 		customerID,
+		string(e.KYCStatus),
 	)
 	if err != nil {
 		return fmt.Errorf("customer projection: on kyc updated: %w", err)
@@ -175,6 +183,9 @@ func (p *CustomerProjection) FindByID(ctx context.Context, id uuid.UUID) (*Custo
 		&m.Version, &m.CreatedAt, &m.UpdatedAt,
 	)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, cbserrors.New(cbserrors.CodeNotFound, fmt.Sprintf("customer %s not found", id))
+		}
 		return nil, fmt.Errorf("customer projection: find by id: %w", err)
 	}
 	return &m, nil

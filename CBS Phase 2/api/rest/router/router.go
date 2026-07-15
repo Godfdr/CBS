@@ -11,7 +11,7 @@ import (
 )
 
 // New constructs the full HTTP router with all routes and middleware.
-func New(health *handlers.HealthHandler, customer *handlers.CustomerHandler, account *handlers.AccountHandler, ledger *handlers.LedgerHandler) http.Handler {
+func New(health *handlers.HealthHandler, customer *handlers.CustomerHandler, account *handlers.AccountHandler, product *handlers.ProductHandler, ledger *handlers.LedgerHandler) http.Handler {
 	r := chi.NewRouter()
 
 	// ── Global middleware ─────────────────────────────────────────────────
@@ -56,11 +56,20 @@ func New(health *handlers.HealthHandler, customer *handlers.CustomerHandler, acc
 			r.Post("/{id}/unfreeze", account.UnfreezeAccount)
 		})
 
-		// ── Products (Phase 4) ────────────────────────────────────────
+		// ── Products (Phase 4 — LIVE) ──────────────────────────────────
 		r.Route("/products", func(r chi.Router) {
-			r.Get("/", placeholder("list products — Phase 4"))
-			r.Get("/{id}", placeholder("get product — Phase 4"))
-			r.Post("/", placeholder("create product — Phase 4"))
+			r.Post("/", product.CreateProduct)
+			r.Get("/", product.ListProducts)
+			r.Get("/{id}", product.GetProduct)
+			r.Post("/{id}/activate", product.ActivateProduct)
+			r.Post("/{id}/deactivate", product.DeactivateProduct)
+			r.Post("/{id}/discontinue", product.DiscontinueProduct)
+			r.Post("/{id}/interest-rules", product.AddInterestRule)
+			r.Get("/{id}/interest-rules", product.ListInterestRules)
+			r.Delete("/{id}/interest-rules/{ruleID}", product.RemoveInterestRule)
+			r.Post("/{id}/fee-rules", product.AddFeeRule)
+			r.Get("/{id}/fee-rules", product.ListFeeRules)
+			r.Delete("/{id}/fee-rules/{ruleID}", product.RemoveFeeRule)
 		})
 
 		// ── Ledger (Phase 5 — LIVE) ────────────────────────────────────

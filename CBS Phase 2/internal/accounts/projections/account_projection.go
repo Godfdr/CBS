@@ -4,12 +4,15 @@ package projections
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/cbs/core/internal/accounts/aggregate"
+	cbserrors "github.com/cbs/core/internal/shared/errors"
 	"github.com/cbs/core/pkg/postgres"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // AccountProjection writes and updates the accounts.accounts read model.
@@ -171,6 +174,9 @@ func (p *AccountProjection) FindByID(ctx context.Context, id uuid.UUID) (*Accoun
 	query := `SELECT` + selectAccountColumns + ` FROM accounts.accounts WHERE id = $1`
 	m, err := scanAccount(p.db.QueryRow(ctx, query, id))
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, cbserrors.New(cbserrors.CodeNotFound, fmt.Sprintf("account %s not found", id))
+		}
 		return nil, fmt.Errorf("account projection: find by id: %w", err)
 	}
 	return m, nil
@@ -266,6 +272,9 @@ func (p *AccountProjection) GetBalance(ctx context.Context, accountID uuid.UUID)
 		&b.EntryCount, &b.BalanceKobo, &b.NaturalKobo,
 	)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, cbserrors.New(cbserrors.CodeNotFound, fmt.Sprintf("account %s not found", accountID))
+		}
 		return nil, fmt.Errorf("account projection: get balance: %w", err)
 	}
 	return &b, nil
