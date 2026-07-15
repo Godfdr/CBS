@@ -190,6 +190,41 @@ func (p *EntryProjection) ListByAccount(ctx context.Context, accountID uuid.UUID
 	return entries, nil
 }
 
+// ListByTransaction retrieves all ledger entries sharing a transaction ID.
+func (p *EntryProjection) ListByTransaction(ctx context.Context, transactionID uuid.UUID) ([]*EntryReadModel, error) {
+	query := `
+		SELECT id, transaction_id, account_id,
+		       direction, amount_kobo, currency,
+		       value_date, posting_date, status,
+		       is_reversal, reversal_of,
+		       description, reference, entry_code, created_at
+		FROM ledger.entries
+		WHERE transaction_id = $1
+		ORDER BY created_at ASC`
+
+	rows, err := p.db.Query(ctx, query, transactionID)
+	if err != nil {
+		return nil, fmt.Errorf("entry projection: list by transaction: %w", err)
+	}
+	defer rows.Close()
+
+	var entries []*EntryReadModel
+	for rows.Next() {
+		var m EntryReadModel
+		if err := rows.Scan(
+			&m.ID, &m.TransactionID, &m.AccountID,
+			&m.Direction, &m.AmountKobo, &m.Currency,
+			&m.ValueDate, &m.PostingDate, &m.Status,
+			&m.IsReversal, &m.ReversalOf,
+			&m.Description, &m.Reference, &m.EntryCode, &m.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("entry projection: scan: %w", err)
+		}
+		entries = append(entries, &m)
+	}
+	return entries, nil
+}
+
 // TrialBalanceRow is one row of the trial balance report.
 type TrialBalanceRow struct {
 	AccountID    uuid.UUID `json:"account_id"`
@@ -228,6 +263,35 @@ func (p *EntryProjection) TrialBalance(ctx context.Context) ([]*TrialBalanceRow,
 		out = append(out, &r)
 	}
 	return out, nil
+}
+
+// TrialBalanceSummary is the system-wide double-entry invariant check: total
+// debits must always equal total credits. is_balanced == false means a
+// critical bug — some entry broke the balanced debit/credit invariant.
+type TrialBalanceSummary struct {
+	TotalDebitsKobo  int64 `json:"total_debits_kobo"`
+	TotalCreditsKobo int64 `json:"total_credits_kobo"`
+	DifferenceKobo   int64 `json:"difference_kobo"`
+	IsBalanced       bool  `json:"is_balanced"`
+	TotalEntries     int64 `json:"total_entries"`
+}
+
+// TrialBalanceCheck reads the ledger.trial_balance view — the actual
+// system-wide trial balance invariant (not to be confused with the
+// per-account TrialBalanceRow listing above, which is account_balances).
+func (p *EntryProjection) TrialBalanceCheck(ctx context.Context) (*TrialBalanceSummary, error) {
+	query := `
+		SELECT total_debits_kobo, total_credits_kobo, difference_kobo, is_balanced, total_entries
+		FROM ledger.trial_balance`
+
+	var s TrialBalanceSummary
+	err := p.db.QueryRow(ctx, query).Scan(
+		&s.TotalDebitsKobo, &s.TotalCreditsKobo, &s.DifferenceKobo, &s.IsBalanced, &s.TotalEntries,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("entry projection: trial balance check: %w", err)
+	}
+	return &s, nil
 }
 
 func nullableStr(s string) *string {
