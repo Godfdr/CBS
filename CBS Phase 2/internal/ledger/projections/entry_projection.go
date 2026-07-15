@@ -4,12 +4,15 @@ package projections
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/cbs/core/internal/ledger/aggregate"
+	cbserrors "github.com/cbs/core/internal/shared/errors"
 	"github.com/cbs/core/pkg/postgres"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // EntryProjection writes and updates the ledger.entries read model.
@@ -139,6 +142,9 @@ func (p *EntryProjection) FindByID(ctx context.Context, id uuid.UUID) (*EntryRea
 		&m.Description, &m.Reference, &m.EntryCode, &m.CreatedAt,
 	)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, cbserrors.New(cbserrors.CodeNotFound, fmt.Sprintf("entry %s not found", id))
+		}
 		return nil, fmt.Errorf("entry projection: find by id: %w", err)
 	}
 	return &m, nil

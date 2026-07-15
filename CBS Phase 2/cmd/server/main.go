@@ -21,6 +21,9 @@ import (
 	ledgercommands "github.com/cbs/core/internal/ledger/commands"
 	ledgerprojections "github.com/cbs/core/internal/ledger/projections"
 	ledgerrepository "github.com/cbs/core/internal/ledger/repository"
+	productscommands "github.com/cbs/core/internal/products/commands"
+	productsprojections "github.com/cbs/core/internal/products/projections"
+	productsrepository "github.com/cbs/core/internal/products/repository"
 	"github.com/cbs/core/pkg/eventstore"
 	"github.com/cbs/core/pkg/logger"
 	"github.com/cbs/core/pkg/postgres"
@@ -93,6 +96,20 @@ func main() {
 	unfreezeAccount := accountscommands.NewUnfreezeAccountHandler(accountRepo, accountProj)
 	updateLimits    := accountscommands.NewUpdateLimitsHandler(accountRepo, accountProj)
 
+	// ── Products bounded context (Phase 4) ────────────────────────────────
+	productRepo := productsrepository.NewProductRepository(es)
+	rulesRepo   := productsrepository.NewRulesRepository(db)
+	productProj := productsprojections.NewProductProjection(db)
+
+	createProduct      := productscommands.NewCreateProductHandler(productRepo, productProj, rdb)
+	activateProduct    := productscommands.NewActivateProductHandler(productRepo, productProj)
+	deactivateProduct  := productscommands.NewDeactivateProductHandler(productRepo, productProj)
+	discontinueProduct := productscommands.NewDiscontinueProductHandler(productRepo, productProj)
+	addInterestRule    := productscommands.NewAddInterestRuleHandler(productProj, rulesRepo)
+	removeInterestRule := productscommands.NewRemoveInterestRuleHandler(rulesRepo)
+	addFeeRule         := productscommands.NewAddFeeRuleHandler(productProj, rulesRepo)
+	removeFeeRule      := productscommands.NewRemoveFeeRuleHandler(rulesRepo)
+
 	// ── Ledger bounded context (Phase 5) ──────────────────────────────────
 	entryRepo := ledgerrepository.NewEntryRepository(es)
 	entryProj := ledgerprojections.NewEntryProjection(db)
@@ -109,10 +126,15 @@ func main() {
 	healthHandler   := handlers.NewHealthHandler(healthCheckers)
 	customerHandler := handlers.NewCustomerHandler(createCustomer, updateKYC, freezeCustomer, customerProj)
 	accountHandler  := handlers.NewAccountHandler(openAccount, freezeAccount, unfreezeAccount, updateLimits, accountProj)
+	productHandler  := handlers.NewProductHandler(
+		createProduct, activateProduct, deactivateProduct, discontinueProduct,
+		addInterestRule, removeInterestRule, addFeeRule, removeFeeRule,
+		productProj, rulesRepo,
+	)
 	ledgerHandler   := handlers.NewLedgerHandler(postEntry, settleEntry, entryProj)
 
 	// ── Router ────────────────────────────────────────────────────────────
-	httpRouter := router.New(healthHandler, customerHandler, accountHandler, ledgerHandler)
+	httpRouter := router.New(healthHandler, customerHandler, accountHandler, productHandler, ledgerHandler)
 
 	// ── HTTP Server ───────────────────────────────────────────────────────
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
