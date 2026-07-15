@@ -11,20 +11,23 @@ import (
 
 // LedgerHandler handles all ledger HTTP endpoints.
 type LedgerHandler struct {
-	postEntry   *commands.PostEntryHandler
-	settleEntry *commands.SettleEntryHandler
-	projection  *projections.EntryProjection
+	postEntry    *commands.PostEntryHandler
+	settleEntry  *commands.SettleEntryHandler
+	reverseEntry *commands.ReverseEntryHandler
+	projection   *projections.EntryProjection
 }
 
 func NewLedgerHandler(
 	postEntry *commands.PostEntryHandler,
 	settleEntry *commands.SettleEntryHandler,
+	reverseEntry *commands.ReverseEntryHandler,
 	proj *projections.EntryProjection,
 ) *LedgerHandler {
 	return &LedgerHandler{
-		postEntry:   postEntry,
-		settleEntry: settleEntry,
-		projection:  proj,
+		postEntry:    postEntry,
+		settleEntry:  settleEntry,
+		reverseEntry: reverseEntry,
+		projection:   proj,
 	}
 }
 
@@ -66,6 +69,31 @@ func (h *LedgerHandler) SettleEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, entry)
+}
+
+// ReverseEntry handles POST /api/v1/ledger/entries/{id}/reverse
+func (h *LedgerHandler) ReverseEntry(w http.ResponseWriter, r *http.Request) {
+	id, err := parseUUID(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_id", "entry ID must be a valid UUID")
+		return
+	}
+
+	var cmd commands.ReverseEntryCommand
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&cmd); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+	}
+	cmd.EntryID = id
+
+	result, err := h.reverseEntry.Handle(r.Context(), cmd)
+	if err != nil {
+		writeErrorFromDomain(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 // GetEntry handles GET /api/v1/ledger/entries/{id}
@@ -114,5 +142,10 @@ func (h *LedgerHandler) TrialBalance(w http.ResponseWriter, r *http.Request) {
 		writeErrorFromDomain(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": rows})
+	summary, err := h.projection.TrialBalanceCheck(r.Context())
+	if err != nil {
+		writeErrorFromDomain(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"accounts": rows, "summary": summary})
 }

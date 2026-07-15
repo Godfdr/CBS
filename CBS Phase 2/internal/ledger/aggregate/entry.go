@@ -70,6 +70,8 @@ type NewEntryParams struct {
 	Reference     string
 	EntryCode     string
 	PostedBy      uuid.UUID
+	IsReversal    bool
+	ReversalOf    *uuid.UUID
 }
 
 // NewEntryPair creates a balanced debit/credit entry pair.
@@ -116,6 +118,8 @@ func newEntry(p NewEntryParams, now time.Time) *LedgerEntry {
 		Reference:     p.Reference,
 		EntryCode:     p.EntryCode,
 		PostedBy:      p.PostedBy,
+		IsReversal:    p.IsReversal,
+		ReversalOf:    p.ReversalOf,
 		EventID:       uuid.New(),
 	}
 	e.SetID(p.ID)
@@ -128,10 +132,39 @@ func (e *LedgerEntry) Settle() error {
 		return errors.New(errors.CodeValidation,
 			fmt.Sprintf("cannot settle entry in status %s", e.Status))
 	}
+	if e.IsReversal {
+		// The balance/trial-balance views only sum status='SETTLED' entries.
+		// A reversal corrects the ledger by moving the ORIGINAL entry to
+		// REVERSED (excluding it from those sums) — the reversal entry itself
+		// is an audit-trail record only. Settling it too would apply the
+		// correction a second time.
+		return errors.New(errors.CodeValidation, "reversal entries are audit records and cannot be settled")
+	}
 	now := time.Now().UTC()
 	e.Status = EntrySettled
 	e.RaiseEvent(EntrySettled_{
 		BaseEvent:  domain.BaseEvent{AggID: e.ID()},
+		OccurredAt: now,
+	})
+	return nil
+}
+
+// Reverse marks a settled entry as REVERSED, removing it from the
+// SETTLED-only balance and trial-balance views. reversedBy is the ID of the
+// audit-trail reversal entry created alongside this state change.
+func (e *LedgerEntry) Reverse(reversedBy uuid.UUID) error {
+	if e.Status != EntrySettled {
+		return errors.New(errors.CodeValidation,
+			fmt.Sprintf("cannot reverse entry in status %s", e.Status))
+	}
+	if e.IsReversal {
+		return errors.New(errors.CodeValidation, "cannot reverse a reversal entry")
+	}
+	now := time.Now().UTC()
+	e.Status = EntryReversed
+	e.RaiseEvent(EntryReversed_{
+		BaseEvent:  domain.BaseEvent{AggID: e.ID()},
+		ReversedBy: reversedBy,
 		OccurredAt: now,
 	})
 	return nil

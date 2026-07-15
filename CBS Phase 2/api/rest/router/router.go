@@ -78,6 +78,7 @@ func New(health *handlers.HealthHandler, customer *handlers.CustomerHandler, acc
 			r.Post("/entries", ledger.PostEntry)
 			r.Get("/entries/{id}", ledger.GetEntry)
 			r.Post("/entries/{id}/settle", ledger.SettleEntry)
+			r.Post("/entries/{id}/reverse", ledger.ReverseEntry)
 		})
 
 		// ── Transactions (Phase 6) ────────────────────────────────────

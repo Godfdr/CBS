@@ -114,8 +114,9 @@ func main() {
 	entryRepo := ledgerrepository.NewEntryRepository(es)
 	entryProj := ledgerprojections.NewEntryProjection(db)
 
-	postEntry   := ledgercommands.NewPostEntryHandler(entryRepo, entryProj, rdb)
-	settleEntry := ledgercommands.NewSettleEntryHandler(entryRepo, entryProj)
+	postEntry    := ledgercommands.NewPostEntryHandler(entryRepo, entryProj, rdb)
+	settleEntry  := ledgercommands.NewSettleEntryHandler(entryRepo, entryProj)
+	reverseEntry := ledgercommands.NewReverseEntryHandler(entryRepo, entryProj)
 
 	// ── HTTP handlers ─────────────────────────────────────────────────────
 	healthCheckers := map[string]handlers.HealthChecker{
@@ -131,7 +132,7 @@ func main() {
 		addInterestRule, removeInterestRule, addFeeRule, removeFeeRule,
 		productProj, rulesRepo,
 	)
-	ledgerHandler   := handlers.NewLedgerHandler(postEntry, settleEntry, entryProj)
+	ledgerHandler   := handlers.NewLedgerHandler(postEntry, settleEntry, reverseEntry, entryProj)
 
 	// ── Router ────────────────────────────────────────────────────────────
 	httpRouter := router.New(healthHandler, customerHandler, accountHandler, productHandler, ledgerHandler)
