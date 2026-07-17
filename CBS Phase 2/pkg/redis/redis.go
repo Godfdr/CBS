@@ -131,3 +131,9 @@ func (c *Client) Get(ctx context.Context, key string) (string, error) {
 func (c *Client) Delete(ctx context.Context, key string) error {
 	return c.rdb.Del(ctx, key).Err()
 }
+
+// UnderlyingClient returns the raw go-redis client.
+// Used by packages that need direct redis access (e.g. rate limiter with sorted sets).
+func (c *Client) UnderlyingClient() *goredis.Client {
+	return c.rdb
+}

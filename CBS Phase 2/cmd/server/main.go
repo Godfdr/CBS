@@ -24,10 +24,20 @@ import (
 	productscommands "github.com/cbs/core/internal/products/commands"
 	productsprojections "github.com/cbs/core/internal/products/projections"
 	productsrepository "github.com/cbs/core/internal/products/repository"
+	txncommands "github.com/cbs/core/internal/transactions/commands"
+	txnprojections "github.com/cbs/core/internal/transactions/projections"
+	txnrepository "github.com/cbs/core/internal/transactions/repository"
+	"github.com/cbs/core/pkg/audit"
+	"github.com/cbs/core/pkg/auth"
 	"github.com/cbs/core/pkg/eventstore"
+	"github.com/cbs/core/pkg/kafka"
 	"github.com/cbs/core/pkg/logger"
+	"github.com/cbs/core/pkg/outbox"
 	"github.com/cbs/core/pkg/postgres"
+	"github.com/cbs/core/pkg/ratelimit"
+	"github.com/cbs/core/pkg/reconciliation"
 	"github.com/cbs/core/pkg/redis"
+	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 )
 
@@ -43,8 +53,7 @@ func main() {
 
 	ctx := context.Background()
 
-	// ── Infrastructure ────────────────────────────────────────────────────
-	log.Info().Msg("connecting to PostgreSQL")
+	// ── PostgreSQL ────────────────────────────────────────────────────────
 	db, err := postgres.Connect(ctx, postgres.Config{
 		Host: cfg.Postgres.Host, Port: cfg.Postgres.Port,
 		Database: cfg.Postgres.Database, User: cfg.Postgres.User,
@@ -57,7 +66,7 @@ func main() {
 	defer db.Close()
 	log.Info().Msg("PostgreSQL connected")
 
-	log.Info().Msg("connecting to Redis")
+	// ── Redis ─────────────────────────────────────────────────────────────
 	rdb, err := redis.Connect(ctx, redis.Config{
 		Host: cfg.Redis.Host, Port: cfg.Redis.Port,
 		Password: cfg.Redis.Password, DB: cfg.Redis.DB,
@@ -67,7 +76,7 @@ func main() {
 	}
 	log.Info().Msg("Redis connected")
 
-	log.Info().Str("dsn", cfg.EventStore.ConnectionString).Msg("connecting to EventStoreDB")
+	// ── EventStoreDB ──────────────────────────────────────────────────────
 	es, err := eventstore.Connect(eventstore.Config{
 		ConnectionString: cfg.EventStore.ConnectionString,
 	})
@@ -76,31 +85,49 @@ func main() {
 	}
 	log.Info().Msg("EventStoreDB connected")
 
-	// ── Identity bounded context (Phase 2) ────────────────────────────────
+	// ── Kafka producer ────────────────────────────────────────────────────
+	kafkaProducer := kafka.NewProducer(kafka.Config{Brokers: cfg.Kafka.Brokers})
+	defer kafkaProducer.Close()
+	log.Info().Strs("brokers", cfg.Kafka.Brokers).Msg("Kafka producer ready")
+
+	// ── Cross-cutting infrastructure ──────────────────────────────────────
+	outboxWriter := outbox.NewWriter(db)
+	outboxWorker := outbox.NewWorker(db, kafkaProducer, 1*time.Second, 50)
+	auditLogger  := audit.NewLogger(db)
+	rateLimiter  := ratelimit.NewLimiter(rdb.UnderlyingClient())
+
+	authSecret := cfg.Auth.Secret
+	if authSecret == "" {
+		log.Fatal().Msg("CBS_AUTH_SECRET is required — minimum 32 characters")
+	}
+	authCfg := auth.Config{
+		Secret:      authSecret,
+		TokenExpiry: 8 * time.Hour,
+		SkipPaths:   []string{"/health", "/", "/auth/token"},
+	}
+
+	// ── Identity (Phase 2) ────────────────────────────────────────────────
 	customerRepo   := repository.NewCustomerRepository(es, db)
 	cifGenerator   := repository.NewCIFGenerator(db)
 	customerProj   := projections.NewCustomerProjection(db)
-
 	createCustomer := commands.NewCreateCustomerHandler(customerRepo, customerProj, cifGenerator, rdb)
 	updateKYC      := commands.NewUpdateKYCHandler(customerRepo, customerProj)
 	freezeCustomer := commands.NewFreezeCustomerHandler(customerRepo, customerProj)
 
-	// ── Accounts bounded context (Phase 3) ────────────────────────────────
-	accountRepo    := accountsrepository.NewAccountRepository(es)
-	accountNumGen  := accountsrepository.NewAccountNumberGenerator(db)
-	eligibility    := accountsrepository.NewEligibilityChecker(db)
-	accountProj    := accountsprojections.NewAccountProjection(db)
-
+	// ── Accounts (Phase 3) ────────────────────────────────────────────────
+	accountRepo     := accountsrepository.NewAccountRepository(es)
+	accountNumGen   := accountsrepository.NewAccountNumberGenerator(db)
+	eligibility     := accountsrepository.NewEligibilityChecker(db)
+	accountProj     := accountsprojections.NewAccountProjection(db)
 	openAccount     := accountscommands.NewOpenAccountHandler(accountRepo, accountProj, accountNumGen, eligibility, rdb)
 	freezeAccount   := accountscommands.NewFreezeAccountHandler(accountRepo, accountProj)
 	unfreezeAccount := accountscommands.NewUnfreezeAccountHandler(accountRepo, accountProj)
 	updateLimits    := accountscommands.NewUpdateLimitsHandler(accountRepo, accountProj)
 
-	// ── Products bounded context (Phase 4) ────────────────────────────────
-	productRepo := productsrepository.NewProductRepository(es)
-	rulesRepo   := productsrepository.NewRulesRepository(db)
-	productProj := productsprojections.NewProductProjection(db)
-
+	// ── Products (Phase 4) ────────────────────────────────────────────────
+	productRepo        := productsrepository.NewProductRepository(es)
+	rulesRepo          := productsrepository.NewRulesRepository(db)
+	productProj        := productsprojections.NewProductProjection(db)
 	createProduct      := productscommands.NewCreateProductHandler(productRepo, productProj, rdb)
 	activateProduct    := productscommands.NewActivateProductHandler(productRepo, productProj)
 	deactivateProduct  := productscommands.NewDeactivateProductHandler(productRepo, productProj)
@@ -110,34 +137,76 @@ func main() {
 	addFeeRule         := productscommands.NewAddFeeRuleHandler(productProj, rulesRepo)
 	removeFeeRule      := productscommands.NewRemoveFeeRuleHandler(rulesRepo)
 
-	// ── Ledger bounded context (Phase 5) ──────────────────────────────────
-	entryRepo := ledgerrepository.NewEntryRepository(es)
-	entryProj := ledgerprojections.NewEntryProjection(db)
-
+	// ── Ledger (Phase 5) ──────────────────────────────────────────────────
+	entryRepo    := ledgerrepository.NewEntryRepository(es)
+	entryProj    := ledgerprojections.NewEntryProjection(db)
 	postEntry    := ledgercommands.NewPostEntryHandler(entryRepo, entryProj, rdb)
 	settleEntry  := ledgercommands.NewSettleEntryHandler(entryRepo, entryProj)
 	reverseEntry := ledgercommands.NewReverseEntryHandler(entryRepo, entryProj)
+
+	// ── Transactions (Phase 6) ────────────────────────────────────────────
+	cashSuspenseID := mustParseUUID(cfg.System.CashSuspenseAccountID, "CBS_SYSTEM_CASH_SUSPENSE_ACCOUNT_ID")
+	txnRepo        := txnrepository.NewTransactionRepository(es)
+	txnProj        := txnprojections.NewTransactionProjection(db)
+
+	transferHandler := txncommands.NewTransferHandler(
+		txnRepo, txnProj, accountProj, postEntry, settleEntry,
+		outboxWriter, auditLogger, rdb,
+	)
+	depositHandler := txncommands.NewDepositHandler(
+		txnRepo, txnProj, accountProj, postEntry, settleEntry,
+		outboxWriter, auditLogger, rdb,
+	)
+	withdrawalHandler := txncommands.NewWithdrawalHandler(
+		txnRepo, txnProj, accountProj, postEntry, settleEntry,
+		outboxWriter, auditLogger, rdb,
+	)
 
 	// ── HTTP handlers ─────────────────────────────────────────────────────
 	healthCheckers := map[string]handlers.HealthChecker{
 		"postgres":   db,
 		"redis":      rdb,
 		"eventstore": es,
+		"kafka":      kafkaProducer,
 	}
-	healthHandler   := handlers.NewHealthHandler(healthCheckers)
-	customerHandler := handlers.NewCustomerHandler(createCustomer, updateKYC, freezeCustomer, customerProj)
-	accountHandler  := handlers.NewAccountHandler(openAccount, freezeAccount, unfreezeAccount, updateLimits, accountProj)
-	productHandler  := handlers.NewProductHandler(
+
+	healthHandler      := handlers.NewHealthHandler(healthCheckers)
+	tokenHandler       := auth.NewTokenHandler(db, authSecret, 8*time.Hour)
+	customerHandler    := handlers.NewCustomerHandler(createCustomer, updateKYC, freezeCustomer, customerProj)
+	accountHandler     := handlers.NewAccountHandler(openAccount, freezeAccount, unfreezeAccount, updateLimits, accountProj)
+	productHandler     := handlers.NewProductHandler(
 		createProduct, activateProduct, deactivateProduct, discontinueProduct,
 		addInterestRule, removeInterestRule, addFeeRule, removeFeeRule,
 		productProj, rulesRepo,
 	)
-	ledgerHandler   := handlers.NewLedgerHandler(postEntry, settleEntry, reverseEntry, entryProj)
+	ledgerHandler      := handlers.NewLedgerHandler(postEntry, settleEntry, reverseEntry, entryProj)
+	transactionHandler := handlers.NewTransactionHandler(
+		transferHandler, depositHandler, withdrawalHandler, txnProj, cashSuspenseID,
+	)
 
-	// ── Router ────────────────────────────────────────────────────────────
-	httpRouter := router.New(healthHandler, customerHandler, accountHandler, productHandler, ledgerHandler)
+	// ── Router with auth + rate limiting + audit ──────────────────────────
+	httpRouter := router.New(
+		healthHandler,
+		tokenHandler,
+		customerHandler,
+		accountHandler,
+		productHandler,
+		ledgerHandler,
+		transactionHandler,
+		router.Options{
+			AuthConfig:  authCfg,
+			RateLimiter: rateLimiter,
+			AuditLogger: auditLogger,
+			TransactionRateLimit: ratelimit.Config{
+				Limit: 100, Window: time.Minute, KeyPrefix: "transactions",
+			},
+			GlobalRateLimit: ratelimit.Config{
+				Limit: 500, Window: time.Minute, KeyPrefix: "global",
+			},
+		},
+	)
 
-	// ── HTTP Server ───────────────────────────────────────────────────────
+	// ── HTTP server ───────────────────────────────────────────────────────
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	srv := &http.Server{
 		Addr:         addr,
@@ -147,6 +216,17 @@ func main() {
 		IdleTimeout:  120 * time.Second,
 	}
 
+	// ── Background workers ────────────────────────────────────────────────
+	workerCtx, stopWorkers := context.WithCancel(ctx)
+
+	go outboxWorker.Run(workerCtx)
+	log.Info().Msg("outbox worker started")
+
+	reconJob := reconciliation.NewJob(db, 5*time.Minute)
+	go reconJob.Run(workerCtx)
+	log.Info().Msg("reconciliation job started")
+
+	// ── Start serving ─────────────────────────────────────────────────────
 	shutdownCh := make(chan os.Signal, 1)
 	signal.Notify(shutdownCh, syscall.SIGINT, syscall.SIGTERM)
 
@@ -159,10 +239,24 @@ func main() {
 
 	<-shutdownCh
 	log.Info().Msg("shutdown signal received — draining")
+
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.Error().Err(err).Msg("shutdown error")
+		log.Error().Err(err).Msg("HTTP shutdown error")
 	}
+
+	stopWorkers()
 	log.Info().Msg("CBS stopped cleanly")
+}
+
+func mustParseUUID(s, envVar string) uuid.UUID {
+	if s == "" {
+		log.Fatal().Str("env_var", envVar).Msg("required system account UUID is not configured")
+	}
+	id, err := uuid.Parse(s)
+	if err != nil {
+		log.Fatal().Str("env_var", envVar).Str("value", s).Msg("invalid UUID")
+	}
+	return id
 }

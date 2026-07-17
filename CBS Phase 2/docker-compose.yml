@@ -194,6 +194,8 @@ services:
       CBS_KAFKA_BROKERS:                  kafka:29092
       CBS_KAFKA_GROUP_ID:                 cbs-core
       CBS_LOGGER_LEVEL:                   info
+      CBS_AUTH_SECRET:                    "cbs-demo-secret-change-in-production-32chars"
+      CBS_SYSTEM_CASH_SUSPENSE_ACCOUNT_ID: ""  # Set after running: make seed
       CBS_LOGGER_PRETTY:                  "false"
       CBS_TELEMETRY_ENABLED:              "true"
       CBS_TELEMETRY_SERVICE_NAME:         cbs-core

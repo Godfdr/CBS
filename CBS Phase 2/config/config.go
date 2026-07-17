@@ -17,6 +17,8 @@ type Config struct {
 	EventStore  EventStoreConfig
 	Telemetry   TelemetryConfig
 	Logger      LoggerConfig
+	Auth        AuthConfig
+	System      SystemConfig
 }
 
 type ServerConfig struct {
@@ -110,9 +112,25 @@ func Load() (*Config, error) {
 	v.SetDefault("logger.level", "info")
 	v.SetDefault("logger.pretty", false)
 
+	// Auth — must be overridden in production
+	v.SetDefault("auth.secret", "")
+
+	// System accounts — set after seeding
+	v.SetDefault("system.cash_suspense_account_id", "")
+
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("config: unmarshal failed: %w", err)
 	}
 	return &cfg, nil
+}
+
+// AuthConfig holds JWT authentication configuration.
+type AuthConfig struct {
+	Secret string `mapstructure:"secret"`
+}
+
+// SystemConfig holds system account UUIDs required at startup.
+type SystemConfig struct {
+	CashSuspenseAccountID string `mapstructure:"cash_suspense_account_id"`
 }

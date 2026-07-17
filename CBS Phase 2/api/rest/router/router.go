@@ -107,3 +107,12 @@ func placeholder(label string) http.HandlerFunc {
 		w.Write([]byte(`{"status":"not_implemented","endpoint":"` + label + `"}`)) //nolint:errcheck
 	}
 }
+
+// Options holds the production middleware configuration for the router.
+type Options struct {
+	AuthConfig           auth.Config
+	RateLimiter          *ratelimit.Limiter
+	AuditLogger          *audit.Logger
+	TransactionRateLimit ratelimit.Config
+	GlobalRateLimit      ratelimit.Config
+}
