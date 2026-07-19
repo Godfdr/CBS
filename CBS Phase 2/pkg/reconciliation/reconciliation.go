@@ -100,6 +100,9 @@ func (j *Job) checkTrialBalance(ctx context.Context) {
 }
 
 // checkStaleEntries finds PENDING entries older than 5 minutes — indicates a stuck transaction.
+// Reversal audit-trail entries (is_reversal = true) are excluded: they are
+// intentionally left PENDING forever, since the reversed original entries
+// (not the reversal pair) are what actually corrects the balance.
 func (j *Job) checkStaleEntries(ctx context.Context) {
 	runID := uuid.New()
 	startedAt := time.Now().UTC()
@@ -120,7 +123,8 @@ func (j *Job) checkStaleEntries(ctx context.Context) {
 		SELECT id::text, transaction_id::text, amount_kobo,
 		       EXTRACT(EPOCH FROM (NOW() - posting_date)) / 60
 		FROM ledger.entries
-		WHERE status = 'PENDING' AND posting_date < NOW() - INTERVAL '5 minutes'
+		WHERE status = 'PENDING' AND is_reversal = false
+		  AND posting_date < NOW() - INTERVAL '5 minutes'
 		ORDER BY posting_date ASC LIMIT 100`)
 
 	if err != nil {

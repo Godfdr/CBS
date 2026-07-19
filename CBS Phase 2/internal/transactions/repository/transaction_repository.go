@@ -35,7 +35,7 @@ func (r *TransactionRepository) Save(ctx context.Context, t *aggregate.Transacti
 	if t.Version() == int64(len(pending)) {
 		expectedVersion = esdb.NoStream{}
 	} else {
-		expectedVersion = esdb.Revision(uint64(t.Version()) - uint64(len(pending)))
+		expectedVersion = esdb.Revision(uint64(t.Version()) - uint64(len(pending)) - 1)
 	}
 
 	esEvents := make([]eventstore.EventData, 0, len(pending))
@@ -119,6 +119,6 @@ func isWrongVersion(err error) bool {
 	if err == nil {
 		return false
 	}
-	_, ok := err.(*esdb.WrongExpectedVersionError)
-	return ok
+	esErr, _ := esdb.FromError(err)
+	return esErr != nil && esErr.IsErrorCode(esdb.ErrorCodeWrongExpectedVersion)
 }
