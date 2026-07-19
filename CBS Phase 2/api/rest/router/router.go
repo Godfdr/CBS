@@ -6,12 +6,33 @@ import (
 
 	"github.com/cbs/core/api/rest/handlers"
 	"github.com/cbs/core/api/rest/middleware"
+	"github.com/cbs/core/pkg/audit"
+	"github.com/cbs/core/pkg/auth"
+	"github.com/cbs/core/pkg/ratelimit"
 	"github.com/go-chi/chi/v5"
 	chiMiddleware "github.com/go-chi/chi/v5/middleware"
 )
 
+// Options holds the production middleware configuration for the router.
+type Options struct {
+	AuthConfig           auth.Config
+	RateLimiter          *ratelimit.Limiter
+	AuditLogger          *audit.Logger
+	TransactionRateLimit ratelimit.Config
+	GlobalRateLimit      ratelimit.Config
+}
+
 // New constructs the full HTTP router with all routes and middleware.
-func New(health *handlers.HealthHandler, customer *handlers.CustomerHandler, account *handlers.AccountHandler, product *handlers.ProductHandler, ledger *handlers.LedgerHandler) http.Handler {
+func New(
+	health *handlers.HealthHandler,
+	tokenHandler *auth.TokenHandler,
+	customer *handlers.CustomerHandler,
+	account *handlers.AccountHandler,
+	product *handlers.ProductHandler,
+	ledger *handlers.LedgerHandler,
+	transaction *handlers.TransactionHandler,
+	opts Options,
+) http.Handler {
 	r := chi.NewRouter()
 
 	// ── Global middleware ─────────────────────────────────────────────────
@@ -21,13 +42,17 @@ func New(health *handlers.HealthHandler, customer *handlers.CustomerHandler, acc
 	r.Use(chiMiddleware.RealIP)
 	r.Use(chiMiddleware.CleanPath)
 	r.Use(chiMiddleware.StripSlashes)
+	r.Use(auth.Middleware(opts.AuthConfig))
+	r.Use(opts.RateLimiter.Middleware(opts.GlobalRateLimit))
+	r.Use(audit.Middleware(opts.AuditLogger))
 
-	// ── Public routes ─────────────────────────────────────────────────────
+	// ── Public routes (exempted via AuthConfig.SkipPaths) ──────────────────
 	r.Get("/health", health.ServeHTTP)
 	r.Get("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"service":"CBS Core Banking System","version":"1.0.0","status":"running"}`)) //nolint:errcheck
 	})
+	r.Post("/auth/token", tokenHandler.ServeHTTP)
 
 	// ── API v1 ────────────────────────────────────────────────────────────
 	r.Route("/api/v1", func(r chi.Router) {
@@ -51,6 +76,7 @@ func New(health *handlers.HealthHandler, customer *handlers.CustomerHandler, acc
 			r.Get("/{id}", account.GetAccount)
 			r.Get("/{id}/balance", account.GetBalance)
 			r.Get("/{id}/entries", ledger.ListAccountEntries)
+			r.Get("/{id}/transactions", transaction.ListAccountTransactions)
 			r.Patch("/{id}/limits", account.UpdateLimits)
 			r.Post("/{id}/freeze", account.FreezeAccount)
 			r.Post("/{id}/unfreeze", account.UnfreezeAccount)
@@ -81,12 +107,13 @@ func New(health *handlers.HealthHandler, customer *handlers.CustomerHandler, acc
 			r.Post("/entries/{id}/reverse", ledger.ReverseEntry)
 		})
 
-		// ── Transactions (Phase 6) ────────────────────────────────────
+		// ── Transactions (Phase 6 — LIVE) ──────────────────────────────
 		r.Route("/transactions", func(r chi.Router) {
-			r.Post("/deposit", placeholder("deposit — Phase 6"))
-			r.Post("/withdrawal", placeholder("withdrawal — Phase 6"))
-			r.Post("/transfer", placeholder("transfer — Phase 6"))
-			r.Get("/{id}", placeholder("get transaction — Phase 6"))
+			r.Use(opts.RateLimiter.Middleware(opts.TransactionRateLimit))
+			r.Post("/deposit", transaction.Deposit)
+			r.Post("/withdrawal", transaction.Withdrawal)
+			r.Post("/transfer", transaction.Transfer)
+			r.Get("/{id}", transaction.GetTransaction)
 		})
 
 		// ── Payments (Phase 7) ────────────────────────────────────────
@@ -106,13 +133,4 @@ func placeholder(label string) http.HandlerFunc {
 		w.WriteHeader(http.StatusNotImplemented)
 		w.Write([]byte(`{"status":"not_implemented","endpoint":"` + label + `"}`)) //nolint:errcheck
 	}
-}
-
-// Options holds the production middleware configuration for the router.
-type Options struct {
-	AuthConfig           auth.Config
-	RateLimiter          *ratelimit.Limiter
-	AuditLogger          *audit.Logger
-	TransactionRateLimit ratelimit.Config
-	GlobalRateLimit      ratelimit.Config
 }

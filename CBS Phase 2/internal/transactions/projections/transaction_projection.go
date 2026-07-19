@@ -70,7 +70,6 @@ func (p *TransactionProjection) OnTransactionSettled(ctx context.Context, txnID 
 		UPDATE transactions.transactions
 		SET status       = 'SETTLED',
 		    settled_at   = $1,
-		    updated_at   = $1,
 		    version      = version + 1,
 		    last_event_id = $2
 		WHERE id = $3`
@@ -90,7 +89,6 @@ func (p *TransactionProjection) OnTransactionFailed(ctx context.Context, txnID u
 		    failure_reason = $1,
 		    failure_code   = $2,
 		    failed_at      = $3,
-		    updated_at     = $3,
 		    version        = version + 1,
 		    last_event_id  = $4
 		WHERE id = $5`

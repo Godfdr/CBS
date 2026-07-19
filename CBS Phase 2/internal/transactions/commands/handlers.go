@@ -109,7 +109,21 @@ func (h *TransferHandler) Handle(ctx context.Context, cmd TransferCommand) (*Tra
 		return cached.(*TransferResult), nil
 	}
 
-	// ── 4. Load and validate accounts ────────────────────────────────────
+	// ── 4. Acquire distributed lock on sender FIRST ───────────────────────
+	// The balance/limit check below must happen while holding this lock —
+	// otherwise two concurrent transfers can both read a stale balance,
+	// both pass the check, and both post entries, overdrawing the account
+	// despite the lock nominally protecting it.
+	lockToken := uuid.New().String()
+	lockKey := fmt.Sprintf("account-debit:%s", cmd.DebitAccountID)
+	acquired, err := h.redis.AcquireLock(ctx, lockKey, lockToken, 30*time.Second)
+	if err != nil || !acquired {
+		return nil, errors.New(errors.CodeOptimisticLock,
+			"another transaction is in progress for this account — please retry")
+	}
+	defer h.redis.ReleaseLock(ctx, lockKey, lockToken) //nolint:errcheck
+
+	// ── 5. Load and validate accounts ────────────────────────────────────
 	debitAcct, err := h.accountProj.FindByID(ctx, cmd.DebitAccountID)
 	if err != nil {
 		return nil, err
@@ -119,20 +133,10 @@ func (h *TransferHandler) Handle(ctx context.Context, cmd TransferCommand) (*Tra
 		return nil, err
 	}
 
-	// ── 5. Business rule enforcement ─────────────────────────────────────
+	// ── 6. Business rule enforcement — now protected by the lock ──────────
 	if err := h.enforceTransferRules(ctx, cmd, debitAcct, creditAcct); err != nil {
 		return nil, err
 	}
-
-	// ── 6. Acquire distributed lock on sender ─────────────────────────────
-	lockToken := uuid.New().String()
-	lockKey := fmt.Sprintf("account-debit:%s", cmd.DebitAccountID)
-	acquired, err := h.redis.AcquireLock(ctx, lockKey, lockToken, 30*time.Second)
-	if err != nil || !acquired {
-		return nil, errors.New(errors.CodeOptimisticLock,
-			"another transaction is in progress for this account — please retry")
-	}
-	defer h.redis.ReleaseLock(ctx, lockKey, lockToken) //nolint:errcheck
 
 	// ── 7. Create and persist Transaction aggregate ───────────────────────
 	txnID := uuid.New()
@@ -164,8 +168,12 @@ func (h *TransferHandler) Handle(ctx context.Context, cmd TransferCommand) (*Tra
 	})
 
 	// ── 8. Mark PROCESSING ────────────────────────────────────────────────
-	_ = txn.MarkProcessing()
-	_ = h.repo.Save(ctx, txn)
+	if err := txn.MarkProcessing(); err != nil {
+		return nil, fmt.Errorf("transfer: mark processing: %w", err)
+	}
+	if err := h.repo.Save(ctx, txn); err != nil {
+		return nil, fmt.Errorf("transfer: save processing: %w", err)
+	}
 
 	// ── 9. Post ledger entries through circuit breaker ────────────────────
 	today := time.Now().UTC()
@@ -202,13 +210,32 @@ func (h *TransferHandler) Handle(ctx context.Context, cmd TransferCommand) (*Tra
 	}
 
 	// ── 10. Settle both ledger entries ────────────────────────────────────
-	_ = h.settleEntry.Handle(ctx, ledgercommands.SettleEntryCommand{EntryID: debitEntryID})
-	_ = h.settleEntry.Handle(ctx, ledgercommands.SettleEntryCommand{EntryID: creditEntryID})
+	// Fatal on failure: the entries stay PENDING (invisible to balance/trial
+	// balance views) if settlement fails, so claiming SETTLED here would
+	// misrepresent money that never actually moved.
+	if err := h.settleEntry.Handle(ctx, ledgercommands.SettleEntryCommand{EntryID: debitEntryID}); err != nil {
+		_ = txn.Fail(err.Error(), "LEDGER_SETTLE_ERROR")
+		_ = h.repo.Save(ctx, txn)
+		_ = h.projection.OnTransactionFailed(ctx, txnID, err.Error(), "LEDGER_SETTLE_ERROR", time.Now().UTC())
+		h.logAudit(ctx, cmd, txnID, "failure", err.Error())
+		return nil, errors.Wrap(errors.CodeInternal, "transfer failed while settling debit entry", err)
+	}
+	if err := h.settleEntry.Handle(ctx, ledgercommands.SettleEntryCommand{EntryID: creditEntryID}); err != nil {
+		_ = txn.Fail(err.Error(), "LEDGER_SETTLE_ERROR")
+		_ = h.repo.Save(ctx, txn)
+		_ = h.projection.OnTransactionFailed(ctx, txnID, err.Error(), "LEDGER_SETTLE_ERROR", time.Now().UTC())
+		h.logAudit(ctx, cmd, txnID, "failure", err.Error())
+		return nil, errors.Wrap(errors.CodeInternal, "transfer failed while settling credit entry", err)
+	}
 
 	// ── 11. Settle the transaction ────────────────────────────────────────
 	settledAt := time.Now().UTC()
-	_ = txn.Settle()
-	_ = h.repo.Save(ctx, txn)
+	if err := txn.Settle(); err != nil {
+		return nil, fmt.Errorf("transfer: settle transaction: %w", err)
+	}
+	if err := h.repo.Save(ctx, txn); err != nil {
+		return nil, fmt.Errorf("transfer: save settled transaction: %w", err)
+	}
 	_ = h.projection.OnTransactionSettled(ctx, txnID, settledAt)
 
 	// ── 12. Write to outbox (guaranteed Kafka delivery) ───────────────────
@@ -340,7 +367,15 @@ func (h *TransferHandler) checkIdempotency(ctx context.Context, prefix, key stri
 		Currency:      txn.Currency,
 		DebitAccount:  txn.DebitAccountID.String(),
 		CreditAccount: txn.CreditAccountID.String(),
+		SettledAt:     derefTime(txn.SettledAt),
 	}, true, nil
+}
+
+func derefTime(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
 }
 
 func (h *TransferHandler) logAudit(ctx context.Context, cmd TransferCommand, txnID uuid.UUID, outcome, errMsg string) {
@@ -472,6 +507,7 @@ func (h *DepositHandler) Handle(ctx context.Context, cmd DepositCommand) (*Depos
 				TransactionID: txn.ID, Status: txn.Status,
 				AmountKobo: txn.AmountKobo, AmountNaira: txn.AmountNaira,
 				Currency: txn.Currency, CreditAccountID: txn.CreditAccountID.String(),
+				SettledAt: derefTime(txn.SettledAt),
 			}, nil
 		}
 	}
@@ -513,7 +549,9 @@ func (h *DepositHandler) Handle(ctx context.Context, cmd DepositCommand) (*Depos
 		return nil, err
 	}
 
-	_ = h.repo.Save(ctx, txn)
+	if err := h.repo.Save(ctx, txn); err != nil {
+		return nil, fmt.Errorf("deposit: save initiated: %w", err)
+	}
 	_ = h.projection.OnTransactionInitiated(ctx, txnID, aggregate.TransactionInitiated{
 		IdempotencyKey: cmd.IdempotencyKey, Type: aggregate.TypeDeposit, Channel: cmd.Channel,
 		AmountKobo: cmd.AmountKobo, Currency: cmd.Currency,
@@ -522,8 +560,12 @@ func (h *DepositHandler) Handle(ctx context.Context, cmd DepositCommand) (*Depos
 		InitiatedBy: cmd.InitiatedBy, OccurredAt: txn.InitiatedAt,
 	})
 
-	_ = txn.MarkProcessing()
-	_ = h.repo.Save(ctx, txn)
+	if err := txn.MarkProcessing(); err != nil {
+		return nil, fmt.Errorf("deposit: mark processing: %w", err)
+	}
+	if err := h.repo.Save(ctx, txn); err != nil {
+		return nil, fmt.Errorf("deposit: save processing: %w", err)
+	}
 
 	today := time.Now().UTC()
 	result, entryErr := h.postEntry.Handle(ctx, ledgercommands.PostEntryCommand{
@@ -541,12 +583,26 @@ func (h *DepositHandler) Handle(ctx context.Context, cmd DepositCommand) (*Depos
 		return nil, errors.Wrap(errors.CodeInternal, "deposit failed during ledger posting", entryErr)
 	}
 
-	_ = h.settleEntry.Handle(ctx, ledgercommands.SettleEntryCommand{EntryID: result.DebitEntryID})
-	_ = h.settleEntry.Handle(ctx, ledgercommands.SettleEntryCommand{EntryID: result.CreditEntryID})
+	if err := h.settleEntry.Handle(ctx, ledgercommands.SettleEntryCommand{EntryID: result.DebitEntryID}); err != nil {
+		_ = txn.Fail(err.Error(), "LEDGER_SETTLE_ERROR")
+		_ = h.repo.Save(ctx, txn)
+		_ = h.projection.OnTransactionFailed(ctx, txnID, err.Error(), "LEDGER_SETTLE_ERROR", time.Now().UTC())
+		return nil, errors.Wrap(errors.CodeInternal, "deposit failed while settling debit entry", err)
+	}
+	if err := h.settleEntry.Handle(ctx, ledgercommands.SettleEntryCommand{EntryID: result.CreditEntryID}); err != nil {
+		_ = txn.Fail(err.Error(), "LEDGER_SETTLE_ERROR")
+		_ = h.repo.Save(ctx, txn)
+		_ = h.projection.OnTransactionFailed(ctx, txnID, err.Error(), "LEDGER_SETTLE_ERROR", time.Now().UTC())
+		return nil, errors.Wrap(errors.CodeInternal, "deposit failed while settling credit entry", err)
+	}
 
 	settledAt := time.Now().UTC()
-	_ = txn.Settle()
-	_ = h.repo.Save(ctx, txn)
+	if err := txn.Settle(); err != nil {
+		return nil, fmt.Errorf("deposit: settle transaction: %w", err)
+	}
+	if err := h.repo.Save(ctx, txn); err != nil {
+		return nil, fmt.Errorf("deposit: save settled transaction: %w", err)
+	}
 	_ = h.projection.OnTransactionSettled(ctx, txnID, settledAt)
 
 	_ = h.outboxWriter.Write(ctx, txnID.String(), "TransactionSettled", "cbs.transactions.events",
@@ -644,9 +700,22 @@ func (h *WithdrawalHandler) Handle(ctx context.Context, cmd WithdrawalCommand) (
 				TransactionID: txn.ID, Status: txn.Status,
 				AmountKobo: txn.AmountKobo, AmountNaira: txn.AmountNaira,
 				Currency: txn.Currency, DebitAccountID: txn.DebitAccountID.String(),
+				SettledAt: derefTime(txn.SettledAt),
 			}, nil
 		}
 	}
+
+	// Distributed lock — acquired BEFORE the balance/limit checks below, so
+	// they run against a consistent view. Checking balance before the lock
+	// (the original ordering) lets two concurrent withdrawals both pass the
+	// check and both post entries, overdrawing the account.
+	lockToken := uuid.New().String()
+	lockKey := fmt.Sprintf("account-debit:%s", cmd.DebitAccountID)
+	acquired, err := h.redis.AcquireLock(ctx, lockKey, lockToken, 30*time.Second)
+	if err != nil || !acquired {
+		return nil, errors.New(errors.CodeOptimisticLock, "another transaction is in progress — retry")
+	}
+	defer h.redis.ReleaseLock(ctx, lockKey, lockToken) //nolint:errcheck
 
 	// Validate account
 	debitAcct, err := h.accountProj.FindByID(ctx, cmd.DebitAccountID)
@@ -693,15 +762,6 @@ func (h *WithdrawalHandler) Handle(ctx context.Context, cmd WithdrawalCommand) (
 		}
 	}
 
-	// Distributed lock
-	lockToken := uuid.New().String()
-	lockKey := fmt.Sprintf("account-debit:%s", cmd.DebitAccountID)
-	acquired, err := h.redis.AcquireLock(ctx, lockKey, lockToken, 30*time.Second)
-	if err != nil || !acquired {
-		return nil, errors.New(errors.CodeOptimisticLock, "another transaction is in progress — retry")
-	}
-	defer h.redis.ReleaseLock(ctx, lockKey, lockToken) //nolint:errcheck
-
 	txnID := uuid.New()
 	txn, err := aggregate.InitiateWithdrawal(aggregate.InitiateWithdrawalParams{
 		ID: txnID, IdempotencyKey: cmd.IdempotencyKey,
@@ -714,9 +774,23 @@ func (h *WithdrawalHandler) Handle(ctx context.Context, cmd WithdrawalCommand) (
 		return nil, err
 	}
 
-	_ = h.repo.Save(ctx, txn)
-	_ = txn.MarkProcessing()
-	_ = h.repo.Save(ctx, txn)
+	if err := h.repo.Save(ctx, txn); err != nil {
+		return nil, fmt.Errorf("withdrawal: save initiated: %w", err)
+	}
+	_ = h.projection.OnTransactionInitiated(ctx, txnID, aggregate.TransactionInitiated{
+		IdempotencyKey: cmd.IdempotencyKey, Type: aggregate.TypeWithdrawal, Channel: cmd.Channel,
+		AmountKobo: cmd.AmountKobo, Currency: cmd.Currency,
+		DebitAccountID: cmd.DebitAccountID, CreditAccountID: cmd.SuspenseAccountID,
+		Narration: cmd.Narration, Reference: cmd.Reference,
+		InitiatedBy: cmd.InitiatedBy, OccurredAt: txn.InitiatedAt,
+	})
+
+	if err := txn.MarkProcessing(); err != nil {
+		return nil, fmt.Errorf("withdrawal: mark processing: %w", err)
+	}
+	if err := h.repo.Save(ctx, txn); err != nil {
+		return nil, fmt.Errorf("withdrawal: save processing: %w", err)
+	}
 
 	today := time.Now().UTC()
 	result, entryErr := h.postEntry.Handle(ctx, ledgercommands.PostEntryCommand{
@@ -734,12 +808,26 @@ func (h *WithdrawalHandler) Handle(ctx context.Context, cmd WithdrawalCommand) (
 		return nil, errors.Wrap(errors.CodeInternal, "withdrawal failed during ledger posting", entryErr)
 	}
 
-	_ = h.settleEntry.Handle(ctx, ledgercommands.SettleEntryCommand{EntryID: result.DebitEntryID})
-	_ = h.settleEntry.Handle(ctx, ledgercommands.SettleEntryCommand{EntryID: result.CreditEntryID})
+	if err := h.settleEntry.Handle(ctx, ledgercommands.SettleEntryCommand{EntryID: result.DebitEntryID}); err != nil {
+		_ = txn.Fail(err.Error(), "LEDGER_SETTLE_ERROR")
+		_ = h.repo.Save(ctx, txn)
+		_ = h.projection.OnTransactionFailed(ctx, txnID, err.Error(), "LEDGER_SETTLE_ERROR", time.Now().UTC())
+		return nil, errors.Wrap(errors.CodeInternal, "withdrawal failed while settling debit entry", err)
+	}
+	if err := h.settleEntry.Handle(ctx, ledgercommands.SettleEntryCommand{EntryID: result.CreditEntryID}); err != nil {
+		_ = txn.Fail(err.Error(), "LEDGER_SETTLE_ERROR")
+		_ = h.repo.Save(ctx, txn)
+		_ = h.projection.OnTransactionFailed(ctx, txnID, err.Error(), "LEDGER_SETTLE_ERROR", time.Now().UTC())
+		return nil, errors.Wrap(errors.CodeInternal, "withdrawal failed while settling credit entry", err)
+	}
 
 	settledAt := time.Now().UTC()
-	_ = txn.Settle()
-	_ = h.repo.Save(ctx, txn)
+	if err := txn.Settle(); err != nil {
+		return nil, fmt.Errorf("withdrawal: settle transaction: %w", err)
+	}
+	if err := h.repo.Save(ctx, txn); err != nil {
+		return nil, fmt.Errorf("withdrawal: save settled transaction: %w", err)
+	}
 	_ = h.projection.OnTransactionSettled(ctx, txnID, settledAt)
 
 	_ = h.outboxWriter.Write(ctx, txnID.String(), "TransactionSettled", "cbs.transactions.events",
