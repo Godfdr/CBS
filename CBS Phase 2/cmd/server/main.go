@@ -24,6 +24,9 @@ import (
 	productscommands "github.com/cbs/core/internal/products/commands"
 	productsprojections "github.com/cbs/core/internal/products/projections"
 	productsrepository "github.com/cbs/core/internal/products/repository"
+	paymentscommands "github.com/cbs/core/internal/payments/commands"
+	paymentsprojections "github.com/cbs/core/internal/payments/projections"
+	paymentsrepository "github.com/cbs/core/internal/payments/repository"
 	txncommands "github.com/cbs/core/internal/transactions/commands"
 	txnprojections "github.com/cbs/core/internal/transactions/projections"
 	txnrepository "github.com/cbs/core/internal/transactions/repository"
@@ -162,6 +165,21 @@ func main() {
 		outboxWriter, auditLogger, rdb,
 	)
 
+	// ── Payments (Phase 7) ─────────────────────────────────────────────────
+	nostroID := mustParseUUID(cfg.System.NostroNGNAccountID, "CBS_SYSTEM_NOSTRO_NGN_ACCOUNT_ID")
+	vostroID := mustParseUUID(cfg.System.VostroFirstBankAccountID, "CBS_SYSTEM_VOSTRO_FIRSTBANK_ACCOUNT_ID")
+	paymentRepo := paymentsrepository.NewPaymentRepository(es)
+	paymentProj := paymentsprojections.NewPaymentProjection(db)
+
+	sendPaymentHandler := paymentscommands.NewSendPaymentHandler(
+		paymentRepo, paymentProj, accountProj, postEntry, settleEntry,
+		outboxWriter, auditLogger, rdb,
+	)
+	receivePaymentHandler := paymentscommands.NewReceivePaymentHandler(
+		paymentRepo, paymentProj, accountProj, postEntry, settleEntry,
+		outboxWriter, auditLogger, rdb,
+	)
+
 	// ── HTTP handlers ─────────────────────────────────────────────────────
 	healthCheckers := map[string]handlers.HealthChecker{
 		"postgres":   db,
@@ -183,6 +201,9 @@ func main() {
 	transactionHandler := handlers.NewTransactionHandler(
 		transferHandler, depositHandler, withdrawalHandler, txnProj, cashSuspenseID,
 	)
+	paymentHandler := handlers.NewPaymentHandler(
+		sendPaymentHandler, receivePaymentHandler, paymentProj, nostroID, vostroID,
+	)
 
 	// ── Router with auth + rate limiting + audit ──────────────────────────
 	httpRouter := router.New(
@@ -193,6 +214,7 @@ func main() {
 		productHandler,
 		ledgerHandler,
 		transactionHandler,
+		paymentHandler,
 		router.Options{
 			AuthConfig:  authCfg,
 			RateLimiter: rateLimiter,

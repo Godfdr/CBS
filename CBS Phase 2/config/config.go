@@ -117,6 +117,8 @@ func Load() (*Config, error) {
 
 	// System accounts — set after seeding
 	v.SetDefault("system.cash_suspense_account_id", "")
+	v.SetDefault("system.nostro_ngn_account_id", "")
+	v.SetDefault("system.vostro_firstbank_account_id", "")
 
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
@@ -132,5 +134,7 @@ type AuthConfig struct {
 
 // SystemConfig holds system account UUIDs required at startup.
 type SystemConfig struct {
-	CashSuspenseAccountID string `mapstructure:"cash_suspense_account_id"`
+	CashSuspenseAccountID    string `mapstructure:"cash_suspense_account_id"`
+	NostroNGNAccountID       string `mapstructure:"nostro_ngn_account_id"`
+	VostroFirstBankAccountID string `mapstructure:"vostro_firstbank_account_id"`
 }
