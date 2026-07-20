@@ -8,7 +8,9 @@ import (
 	"github.com/cbs/core/api/rest/middleware"
 	"github.com/cbs/core/pkg/audit"
 	"github.com/cbs/core/pkg/auth"
+	"github.com/cbs/core/pkg/ledgerfeed"
 	"github.com/cbs/core/pkg/ratelimit"
+	"github.com/cbs/core/pkg/reconciliation"
 	"github.com/go-chi/chi/v5"
 	chiMiddleware "github.com/go-chi/chi/v5/middleware"
 )
@@ -32,6 +34,8 @@ func New(
 	ledger *handlers.LedgerHandler,
 	transaction *handlers.TransactionHandler,
 	payment *handlers.PaymentHandler,
+	recon *reconciliation.Handler,
+	feed *ledgerfeed.Handler,
 	opts Options,
 ) http.Handler {
 	r := chi.NewRouter()
@@ -106,6 +110,7 @@ func New(
 			r.Get("/entries/{id}", ledger.GetEntry)
 			r.Post("/entries/{id}/settle", ledger.SettleEntry)
 			r.Post("/entries/{id}/reverse", ledger.ReverseEntry)
+			r.Get("/stream", feed.ServeHTTP)
 		})
 
 		// ── Transactions (Phase 6 — LIVE) ──────────────────────────────
@@ -124,6 +129,12 @@ func New(
 			r.Post("/receive", payment.Receive)
 			r.Get("/{id}", payment.GetPayment)
 			r.Get("/", payment.ListPayments)
+		})
+
+		// ── Reconciliation (Phase 8 — LIVE) ────────────────────────────
+		r.Route("/reconciliation", func(r chi.Router) {
+			r.Get("/runs", recon.ListRuns)
+			r.Get("/summary", recon.Summary)
 		})
 	})
 

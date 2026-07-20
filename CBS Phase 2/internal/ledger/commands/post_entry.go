@@ -3,6 +3,7 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/cbs/core/internal/ledger/repository"
 	"github.com/cbs/core/internal/shared/errors"
 	"github.com/cbs/core/internal/shared/money"
+	"github.com/cbs/core/pkg/ledgerfeed"
 	"github.com/cbs/core/pkg/redis"
 	"github.com/google/uuid"
 )
@@ -147,10 +149,11 @@ type SettleEntryCommand struct {
 type SettleEntryHandler struct {
 	repo       *repository.EntryRepository
 	projection *projections.EntryProjection
+	feed       *ledgerfeed.Hub // broadcasts to the Phase 8 dashboard's live feed
 }
 
-func NewSettleEntryHandler(repo *repository.EntryRepository, proj *projections.EntryProjection) *SettleEntryHandler {
-	return &SettleEntryHandler{repo: repo, projection: proj}
+func NewSettleEntryHandler(repo *repository.EntryRepository, proj *projections.EntryProjection, feed *ledgerfeed.Hub) *SettleEntryHandler {
+	return &SettleEntryHandler{repo: repo, projection: proj, feed: feed}
 }
 
 // Handle executes the SettleEntry command.
@@ -170,6 +173,25 @@ func (h *SettleEntryHandler) Handle(ctx context.Context, cmd SettleEntryCommand)
 	}
 
 	_ = h.projection.OnEntrySettled(ctx, settledEvt)
+
+	if h.feed != nil {
+		payload, err := json.Marshal(ledgerfeed.EntryEvent{
+			Type:          "entry_settled",
+			ID:            entry.ID(),
+			TransactionID: entry.TransactionID,
+			AccountID:     entry.AccountID,
+			Direction:     string(entry.Direction),
+			AmountKobo:    entry.Amount.Kobo(),
+			Currency:      string(entry.Amount.Currency()),
+			EntryCode:     entry.EntryCode,
+			Description:   entry.Description,
+			SettledAt:     settledEvt.OccurredAt,
+		})
+		if err == nil {
+			h.feed.Broadcast(payload)
+		}
+	}
+
 	return nil
 }
 

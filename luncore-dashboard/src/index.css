@@ -1,0 +1,49 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+@import "tailwindcss";
+@theme {
+  --font-sans: 'Inter', -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+
+  /* LunCore brand tokens */
+  --color-navy-950: #0a1628;
+  --color-navy-900: #0d1b30;
+  --color-navy-800: #131f38;
+  --color-navy-700: #1b2942;
+  --color-navy-600: #2a3b5c;
+
+  --color-brand-600: #1B4FD8;
+  --color-brand-500: #2f63eb;
+  --color-brand-400: #5b84f0;
+
+  --color-surface: #f4f6f9;
+  --color-border: #e6eaf0;
+
+  --color-success: #16a34a;
+  --color-success-bg: #e9fbf1;
+  --color-danger: #dc2626;
+  --color-danger-bg: #fdecec;
+  --color-warning: #d97706;
+  --color-warning-bg: #fef6e8;
+  --color-info: #1B4FD8;
+  --color-info-bg: #eaf0fd;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--color-surface);
+  color: #14213d;
+  font-family: var(--font-sans);
+}
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* Hexagon brand mark — CSS clip-path, matches the LunCore logomark facets */
+.brand-hex {
+  clip-path: polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%);
+}
