@@ -31,6 +31,7 @@ func New(
 	product *handlers.ProductHandler,
 	ledger *handlers.LedgerHandler,
 	transaction *handlers.TransactionHandler,
+	payment *handlers.PaymentHandler,
 	opts Options,
 ) http.Handler {
 	r := chi.NewRouter()
@@ -116,21 +117,15 @@ func New(
 			r.Get("/{id}", transaction.GetTransaction)
 		})
 
-		// ── Payments (Phase 7) ────────────────────────────────────────
+		// ── Payments (Phase 7 — LIVE) ──────────────────────────────────
 		r.Route("/payments", func(r chi.Router) {
-			r.Post("/send", placeholder("send payment — Phase 7"))
-			r.Post("/receive", placeholder("receive payment — Phase 7"))
-			r.Get("/{id}", placeholder("get payment — Phase 7"))
+			r.Use(opts.RateLimiter.Middleware(opts.TransactionRateLimit))
+			r.Post("/send", payment.Send)
+			r.Post("/receive", payment.Receive)
+			r.Get("/{id}", payment.GetPayment)
+			r.Get("/", payment.ListPayments)
 		})
 	})
 
 	return r
-}
-
-func placeholder(label string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotImplemented)
-		w.Write([]byte(`{"status":"not_implemented","endpoint":"` + label + `"}`)) //nolint:errcheck
-	}
 }
