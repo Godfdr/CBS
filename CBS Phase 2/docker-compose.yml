@@ -195,7 +195,10 @@ services:
       CBS_KAFKA_GROUP_ID:                 cbs-core
       CBS_LOGGER_LEVEL:                   info
       CBS_AUTH_SECRET:                    "cbs-demo-secret-change-in-production-32chars"
-      CBS_SYSTEM_CASH_SUSPENSE_ACCOUNT_ID: ""  # Set after running: make seed
+      # Fixed UUIDs seeded by migrations/004_payment_rail_accounts.sql
+      CBS_SYSTEM_CASH_SUSPENSE_ACCOUNT_ID:     "10000000-0000-0000-0000-000000000001"
+      CBS_SYSTEM_NOSTRO_NGN_ACCOUNT_ID:        "10000000-0000-0000-0000-000000000002"
+      CBS_SYSTEM_VOSTRO_FIRSTBANK_ACCOUNT_ID:  "10000000-0000-0000-0000-000000000003"
       CBS_LOGGER_PRETTY:                  "false"
       CBS_TELEMETRY_ENABLED:              "true"
       CBS_TELEMETRY_SERVICE_NAME:         cbs-core
