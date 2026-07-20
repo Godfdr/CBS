@@ -145,6 +145,14 @@ func GenerateToken(subject string, role Role, secret string, expiry time.Duratio
 	return signingInput + "." + sig, nil
 }
 
+// VerifyToken validates a JWT token string and returns the embedded claims.
+// Exported for callers that can't run through Middleware — e.g. the
+// WebSocket handshake, where browsers can't set an Authorization header and
+// the token instead arrives as a query parameter.
+func VerifyToken(tokenStr, secret string) (*Claims, error) {
+	return verifyToken(tokenStr, secret)
+}
+
 // verifyToken validates a JWT token string and returns the embedded claims.
 func verifyToken(tokenStr, secret string) (*Claims, error) {
 	parts := strings.Split(tokenStr, ".")

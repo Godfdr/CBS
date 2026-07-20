@@ -34,6 +34,7 @@ import (
 	"github.com/cbs/core/pkg/auth"
 	"github.com/cbs/core/pkg/eventstore"
 	"github.com/cbs/core/pkg/kafka"
+	"github.com/cbs/core/pkg/ledgerfeed"
 	"github.com/cbs/core/pkg/logger"
 	"github.com/cbs/core/pkg/outbox"
 	"github.com/cbs/core/pkg/postgres"
@@ -106,7 +107,10 @@ func main() {
 	authCfg := auth.Config{
 		Secret:      authSecret,
 		TokenExpiry: 8 * time.Hour,
-		SkipPaths:   []string{"/health", "/", "/auth/token"},
+		// /api/v1/ledger/stream verifies its own token from a query param
+		// (browsers can't set an Authorization header on a WebSocket
+		// handshake) — it must skip the header-based middleware entirely.
+		SkipPaths: []string{"/health", "/", "/auth/token", "/api/v1/ledger/stream"},
 	}
 
 	// ── Identity (Phase 2) ────────────────────────────────────────────────
@@ -141,10 +145,11 @@ func main() {
 	removeFeeRule      := productscommands.NewRemoveFeeRuleHandler(rulesRepo)
 
 	// ── Ledger (Phase 5) ──────────────────────────────────────────────────
+	ledgerFeed   := ledgerfeed.NewHub()
 	entryRepo    := ledgerrepository.NewEntryRepository(es)
 	entryProj    := ledgerprojections.NewEntryProjection(db)
 	postEntry    := ledgercommands.NewPostEntryHandler(entryRepo, entryProj, rdb)
-	settleEntry  := ledgercommands.NewSettleEntryHandler(entryRepo, entryProj)
+	settleEntry  := ledgercommands.NewSettleEntryHandler(entryRepo, entryProj, ledgerFeed)
 	reverseEntry := ledgercommands.NewReverseEntryHandler(entryRepo, entryProj)
 
 	// ── Transactions (Phase 6) ────────────────────────────────────────────
@@ -180,6 +185,10 @@ func main() {
 		outboxWriter, auditLogger, rdb,
 	)
 
+	// ── Reconciliation read API (Phase 8) ─────────────────────────────────
+	reconReader := reconciliation.NewReader(db)
+	reconHandler := reconciliation.NewHandler(reconReader)
+
 	// ── HTTP handlers ─────────────────────────────────────────────────────
 	healthCheckers := map[string]handlers.HealthChecker{
 		"postgres":   db,
@@ -204,6 +213,7 @@ func main() {
 	paymentHandler := handlers.NewPaymentHandler(
 		sendPaymentHandler, receivePaymentHandler, paymentProj, nostroID, vostroID,
 	)
+	feedHandler := ledgerfeed.NewHandler(ledgerFeed, authSecret)
 
 	// ── Router with auth + rate limiting + audit ──────────────────────────
 	httpRouter := router.New(
@@ -215,6 +225,8 @@ func main() {
 		ledgerHandler,
 		transactionHandler,
 		paymentHandler,
+		reconHandler,
+		feedHandler,
 		router.Options{
 			AuthConfig:  authCfg,
 			RateLimiter: rateLimiter,

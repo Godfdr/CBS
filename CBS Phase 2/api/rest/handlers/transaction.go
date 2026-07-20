@@ -44,6 +44,7 @@ type transferRequest struct {
 	DebitAccountID  uuid.UUID `json:"debit_account_id"`
 	CreditAccountID uuid.UUID `json:"credit_account_id"`
 	AmountKobo      int64     `json:"amount_kobo"`
+	AmountNaira     float64   `json:"amount_naira"`
 	Currency        string    `json:"currency"`
 	Narration       string    `json:"narration"`
 	Reference       string    `json:"reference"`
@@ -63,11 +64,16 @@ func (h *TransactionHandler) Transfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	amountKobo := req.AmountKobo
+	if amountKobo == 0 && req.AmountNaira > 0 {
+		amountKobo = int64(req.AmountNaira * 100)
+	}
+
 	result, err := h.transfer.Handle(r.Context(), commands.TransferCommand{
 		IdempotencyKey:  r.Header.Get("X-Idempotency-Key"),
 		DebitAccountID:  req.DebitAccountID,
 		CreditAccountID: req.CreditAccountID,
-		AmountKobo:      req.AmountKobo,
+		AmountKobo:      amountKobo,
 		Currency:        money.Currency(req.Currency),
 		Narration:       req.Narration,
 		Reference:       req.Reference,
@@ -85,6 +91,7 @@ func (h *TransactionHandler) Transfer(w http.ResponseWriter, r *http.Request) {
 type depositRequest struct {
 	CreditAccountID uuid.UUID `json:"credit_account_id"`
 	AmountKobo      int64     `json:"amount_kobo"`
+	AmountNaira     float64   `json:"amount_naira"`
 	Currency        string    `json:"currency"`
 	Narration       string    `json:"narration"`
 	Reference       string    `json:"reference"`
@@ -104,11 +111,16 @@ func (h *TransactionHandler) Deposit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	amountKobo := req.AmountKobo
+	if amountKobo == 0 && req.AmountNaira > 0 {
+		amountKobo = int64(req.AmountNaira * 100)
+	}
+
 	result, err := h.deposit.Handle(r.Context(), commands.DepositCommand{
 		IdempotencyKey:    r.Header.Get("X-Idempotency-Key"),
 		CreditAccountID:   req.CreditAccountID,
 		SuspenseAccountID: h.cashSuspenseID,
-		AmountKobo:        req.AmountKobo,
+		AmountKobo:        amountKobo,
 		Currency:          money.Currency(req.Currency),
 		Narration:         req.Narration,
 		Reference:         req.Reference,
@@ -126,6 +138,7 @@ func (h *TransactionHandler) Deposit(w http.ResponseWriter, r *http.Request) {
 type withdrawalRequest struct {
 	DebitAccountID uuid.UUID `json:"debit_account_id"`
 	AmountKobo     int64     `json:"amount_kobo"`
+	AmountNaira    float64   `json:"amount_naira"`
 	Currency       string    `json:"currency"`
 	Narration      string    `json:"narration"`
 	Reference      string    `json:"reference"`
@@ -145,11 +158,16 @@ func (h *TransactionHandler) Withdrawal(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	amountKobo := req.AmountKobo
+	if amountKobo == 0 && req.AmountNaira > 0 {
+		amountKobo = int64(req.AmountNaira * 100)
+	}
+
 	result, err := h.withdrawal.Handle(r.Context(), commands.WithdrawalCommand{
 		IdempotencyKey:    r.Header.Get("X-Idempotency-Key"),
 		DebitAccountID:    req.DebitAccountID,
 		SuspenseAccountID: h.cashSuspenseID,
-		AmountKobo:        req.AmountKobo,
+		AmountKobo:        amountKobo,
 		Currency:          money.Currency(req.Currency),
 		Narration:         req.Narration,
 		Reference:         req.Reference,
