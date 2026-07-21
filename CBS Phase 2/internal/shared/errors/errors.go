@@ -19,6 +19,7 @@ const (
 	CodeKYCInsufficient   Code = "KYC_TIER_INSUFFICIENT"
 	CodeInternal          Code = "INTERNAL_ERROR"
 	CodeImbalancedEntries Code = "IMBALANCED_LEDGER_ENTRIES"
+	CodeForbidden         Code = "FORBIDDEN"
 )
 
 // DomainError is the standard error type for all CBS business logic errors.

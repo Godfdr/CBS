@@ -3,16 +3,22 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { ApiError } from '../lib/api';
 
-type AccountType = 'staff' | 'customer' | 'admin';
+// This dashboard is strictly for internal bank staff — there is no
+// "Customer" role here. Customer-facing access is a separate mobile app
+// with its own auth path.
+type AccountType = 'executive' | 'head_of_operations' | 'branch_manager' | 'second_signatory' | 'teller' | 'staff';
 
-const DEMO_CREDENTIALS: Record<AccountType, { id: string; secret: string }> = {
-  staff: { id: 'cbs-operator', secret: 'demo_operator_secret' },
-  customer: { id: 'cbs-viewer', secret: 'demo_viewer_secret' },
-  admin: { id: 'cbs-admin', secret: 'demo_admin_secret' },
+const DEMO_CREDENTIALS: Record<AccountType, { id: string; secret: string; label: string }> = {
+  executive: { id: 'cbs-executive', secret: 'demo_executive_secret', label: 'Executive' },
+  head_of_operations: { id: 'cbs-head-ops', secret: 'demo_head_ops_secret', label: 'Head of Ops' },
+  branch_manager: { id: 'cbs-branch-manager', secret: 'demo_branch_manager_secret', label: 'Branch Manager' },
+  second_signatory: { id: 'cbs-second-signatory', secret: 'demo_second_signatory_secret', label: 'Second Signatory' },
+  teller: { id: 'cbs-teller', secret: 'demo_teller_secret', label: 'Teller' },
+  staff: { id: 'cbs-staff', secret: 'demo_staff_secret', label: 'Staff' },
 };
 
 export default function Login() {
-  const [accountType, setAccountType] = useState<AccountType>('staff');
+  const [accountType, setAccountType] = useState<AccountType>('branch_manager');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -102,26 +108,44 @@ export default function Login() {
       <div className="flex items-center justify-center px-6 py-12 bg-white">
         <div className="w-full max-w-sm">
           <h2 className="text-2xl font-bold mb-1">Sign In</h2>
-          <p className="text-sm text-slate-500 mb-6">Choose your account type</p>
+          <p className="text-sm text-slate-500 mb-6">Staff sign-in only — choose your role</p>
 
           <div className="grid grid-cols-3 gap-2 mb-7">
             <TypeTab
+              active={accountType === 'executive'}
+              label={DEMO_CREDENTIALS.executive.label}
+              icon={<ExecutiveIcon />}
+              onClick={() => useDemoCreds('executive')}
+            />
+            <TypeTab
+              active={accountType === 'head_of_operations'}
+              label={DEMO_CREDENTIALS.head_of_operations.label}
+              icon={<HeadOpsIcon />}
+              onClick={() => useDemoCreds('head_of_operations')}
+            />
+            <TypeTab
+              active={accountType === 'branch_manager'}
+              label={DEMO_CREDENTIALS.branch_manager.label}
+              icon={<BranchManagerIcon />}
+              onClick={() => useDemoCreds('branch_manager')}
+            />
+            <TypeTab
+              active={accountType === 'second_signatory'}
+              label={DEMO_CREDENTIALS.second_signatory.label}
+              icon={<SecondSignatoryIcon />}
+              onClick={() => useDemoCreds('second_signatory')}
+            />
+            <TypeTab
+              active={accountType === 'teller'}
+              label={DEMO_CREDENTIALS.teller.label}
+              icon={<TellerIcon />}
+              onClick={() => useDemoCreds('teller')}
+            />
+            <TypeTab
               active={accountType === 'staff'}
-              label="Staff"
+              label={DEMO_CREDENTIALS.staff.label}
               icon={<StaffIcon />}
               onClick={() => useDemoCreds('staff')}
-            />
-            <TypeTab
-              active={accountType === 'customer'}
-              label="Customer"
-              icon={<CustomerIcon />}
-              onClick={() => useDemoCreds('customer')}
-            />
-            <TypeTab
-              active={accountType === 'admin'}
-              label="Administrator"
-              icon={<AdminIcon />}
-              onClick={() => useDemoCreds('admin')}
             />
           </div>
 
@@ -247,14 +271,23 @@ function TypeTab({ active, label, icon, onClick }: { active: boolean; label: str
 }
 
 // ── Inline glyphs (no icon library dependency) ──────────────────────────────
-function StaffIcon() {
+function ExecutiveIcon() {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 2l8 4v6c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6l8-4z"/></svg>;
+}
+function HeadOpsIcon() {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="4" y="10" width="16" height="10" rx="1"/><path d="M9 21V13h6v8"/><path d="M4 10L12 3l8 7"/></svg>;
+}
+function BranchManagerIcon() {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>;
 }
-function CustomerIcon() {
-  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0112 0v1"/></svg>;
+function SecondSignatoryIcon() {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 20l4-1 10-10a1.5 1.5 0 00-3-3L5 16l-1 4z"/><path d="M3 21h6"/></svg>;
 }
-function AdminIcon() {
-  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 2l8 4v6c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6l8-4z"/></svg>;
+function TellerIcon() {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="2" y="13" width="20" height="8" rx="1"/><path d="M5 13V9a2 2 0 012-2h10a2 2 0 012 2v4"/><circle cx="12" cy="6" r="2"/></svg>;
+}
+function StaffIcon() {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0112 0v1"/></svg>;
 }
 function UserGlyph() {
   return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0112 0v1"/></svg>;

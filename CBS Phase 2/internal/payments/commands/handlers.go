@@ -6,11 +6,13 @@ package commands
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"time"
 
 	accountsprojections "github.com/cbs/core/internal/accounts/projections"
+	approvalservice "github.com/cbs/core/internal/approvals/service"
 	ledgercommands "github.com/cbs/core/internal/ledger/commands"
 	"github.com/cbs/core/internal/payments/aggregate"
 	"github.com/cbs/core/internal/payments/projections"
@@ -18,6 +20,7 @@ import (
 	"github.com/cbs/core/internal/shared/errors"
 	"github.com/cbs/core/internal/shared/money"
 	"github.com/cbs/core/pkg/audit"
+	"github.com/cbs/core/pkg/auth"
 	"github.com/cbs/core/pkg/outbox"
 	"github.com/cbs/core/pkg/redis"
 	"github.com/google/uuid"
@@ -38,17 +41,21 @@ type SendPaymentCommand struct {
 	CounterpartyName          string
 	Narration                 string
 	InitiatedBy               uuid.UUID
+	InitiatorRole             auth.Role
+	InitiatorBranchID         *uuid.UUID
 	RequestID                 string
 }
 
-// SendPaymentResult is returned when an outbound payment is instructed.
+// SendPaymentResult is returned when an outbound payment is instructed, or
+// queued for maker-checker approval instead.
 type SendPaymentResult struct {
-	PaymentID           uuid.UUID `json:"payment_id"`
-	PaymentReference    string    `json:"payment_reference"`
-	Status              string    `json:"status"`
-	SettlementReference string    `json:"settlement_reference,omitempty"`
-	AmountKobo          int64     `json:"amount_kobo"`
-	AmountNaira         float64   `json:"amount_naira"`
+	PaymentID           uuid.UUID  `json:"payment_id,omitempty"`
+	ApprovalID          *uuid.UUID `json:"approval_id,omitempty"`
+	PaymentReference    string     `json:"payment_reference,omitempty"`
+	Status              string     `json:"status"`
+	SettlementReference string     `json:"settlement_reference,omitempty"`
+	AmountKobo          int64      `json:"amount_kobo"`
+	AmountNaira         float64    `json:"amount_naira"`
 }
 
 // SendPaymentHandler orchestrates outbound interbank payments.
@@ -61,6 +68,8 @@ type SendPaymentHandler struct {
 	outboxWriter *outbox.Writer
 	auditLogger  *audit.Logger
 	redis        *redis.Client
+	rbac         *auth.Registry
+	approvals    *approvalservice.Service
 }
 
 func NewSendPaymentHandler(
@@ -72,15 +81,19 @@ func NewSendPaymentHandler(
 	outboxWriter *outbox.Writer,
 	auditLogger *audit.Logger,
 	rdb *redis.Client,
+	rbac *auth.Registry,
+	approvals *approvalservice.Service,
 ) *SendPaymentHandler {
 	return &SendPaymentHandler{
 		repo: repo, projection: proj, accountProj: accountProj,
 		postEntry: postEntry, settleEntry: settleEntry,
 		outboxWriter: outboxWriter, auditLogger: auditLogger, redis: rdb,
+		rbac: rbac, approvals: approvals,
 	}
 }
 
-// Handle executes the outbound payment flow:
+// Handle executes the outbound payment flow, or queues it for maker-checker
+// approval if the amount exceeds the initiator's solo ceiling:
 //
 //	validate → debit customer / credit nostro (ledger) → mark processing →
 //	simulate rail latency → settle with generated reference → outbox → audit
@@ -100,6 +113,21 @@ func (h *SendPaymentHandler) Handle(ctx context.Context, cmd SendPaymentCommand)
 		}
 	}
 
+	if !h.rbac.WithinSoloLimit(cmd.InitiatorRole, cmd.AmountKobo) {
+		return h.submitForApproval(ctx, cmd)
+	}
+
+	return h.processAndSettle(ctx, cmd)
+}
+
+// ExecuteApproved re-runs the outbound payment once a checker has signed off.
+func (h *SendPaymentHandler) ExecuteApproved(ctx context.Context, cmd SendPaymentCommand) (*SendPaymentResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return h.processAndSettle(ctx, cmd)
+}
+
+func (h *SendPaymentHandler) processAndSettle(ctx context.Context, cmd SendPaymentCommand) (*SendPaymentResult, error) {
 	// Distributed lock on customer account — acquired BEFORE the balance/limit
 	// checks below, so they run against a consistent view rather than one that
 	// can go stale before the checked account is actually debited.
@@ -266,6 +294,30 @@ func (h *SendPaymentHandler) Handle(ctx context.Context, cmd SendPaymentCommand)
 	}, nil
 }
 
+func (h *SendPaymentHandler) submitForApproval(ctx context.Context, cmd SendPaymentCommand) (*SendPaymentResult, error) {
+	payload, err := json.Marshal(cmd)
+	if err != nil {
+		return nil, fmt.Errorf("send payment: marshal command for approval: %w", err)
+	}
+	approval, err := h.approvals.Submit(ctx, approvalservice.SubmitRequest{
+		TransactionType: "SEND_PAYMENT",
+		AmountKobo:      cmd.AmountKobo,
+		Currency:        string(cmd.Currency),
+		CommandPayload:  payload,
+		InitiatedBy:     cmd.InitiatedBy,
+		InitiatorRole:   cmd.InitiatorRole,
+		BranchID:        cmd.InitiatorBranchID,
+		Narration:       cmd.Narration,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &SendPaymentResult{
+		ApprovalID: &approval.ID, Status: "AWAITING_APPROVAL",
+		AmountKobo: cmd.AmountKobo, AmountNaira: float64(cmd.AmountKobo) / 100,
+	}, nil
+}
+
 // ── Inbound payment (simulation trigger) ──────────────────────────────────────
 
 // ReceivePaymentCommand holds the input for a simulated inbound interbank payment.
@@ -283,17 +335,21 @@ type ReceivePaymentCommand struct {
 	CounterpartyName          string
 	Narration                 string
 	InitiatedBy               uuid.UUID
+	InitiatorRole             auth.Role
+	InitiatorBranchID         *uuid.UUID
 	RequestID                 string
 }
 
-// ReceivePaymentResult is returned when an inbound payment is processed.
+// ReceivePaymentResult is returned when an inbound payment is processed, or
+// queued for maker-checker approval instead.
 type ReceivePaymentResult struct {
-	PaymentID           uuid.UUID `json:"payment_id"`
-	PaymentReference    string    `json:"payment_reference"`
-	Status              string    `json:"status"`
-	SettlementReference string    `json:"settlement_reference,omitempty"`
-	AmountKobo          int64     `json:"amount_kobo"`
-	AmountNaira         float64   `json:"amount_naira"`
+	PaymentID           uuid.UUID  `json:"payment_id,omitempty"`
+	ApprovalID          *uuid.UUID `json:"approval_id,omitempty"`
+	PaymentReference    string     `json:"payment_reference,omitempty"`
+	Status              string     `json:"status"`
+	SettlementReference string     `json:"settlement_reference,omitempty"`
+	AmountKobo          int64      `json:"amount_kobo"`
+	AmountNaira         float64    `json:"amount_naira"`
 }
 
 // ReceivePaymentHandler orchestrates inbound interbank payments.
@@ -306,6 +362,8 @@ type ReceivePaymentHandler struct {
 	outboxWriter *outbox.Writer
 	auditLogger  *audit.Logger
 	redis        *redis.Client
+	rbac         *auth.Registry
+	approvals    *approvalservice.Service
 }
 
 func NewReceivePaymentHandler(
@@ -317,15 +375,19 @@ func NewReceivePaymentHandler(
 	outboxWriter *outbox.Writer,
 	auditLogger *audit.Logger,
 	rdb *redis.Client,
+	rbac *auth.Registry,
+	approvals *approvalservice.Service,
 ) *ReceivePaymentHandler {
 	return &ReceivePaymentHandler{
 		repo: repo, projection: proj, accountProj: accountProj,
 		postEntry: postEntry, settleEntry: settleEntry,
 		outboxWriter: outboxWriter, auditLogger: auditLogger, redis: rdb,
+		rbac: rbac, approvals: approvals,
 	}
 }
 
-// Handle executes the inbound payment flow:
+// Handle executes the inbound payment flow, or queues it for maker-checker
+// approval if the amount exceeds the initiator's solo ceiling:
 //
 //	validate → debit vostro / credit customer (ledger) → settle → outbox → audit
 func (h *ReceivePaymentHandler) Handle(ctx context.Context, cmd ReceivePaymentCommand) (*ReceivePaymentResult, error) {
@@ -349,6 +411,21 @@ func (h *ReceivePaymentHandler) Handle(ctx context.Context, cmd ReceivePaymentCo
 		}
 	}
 
+	if !h.rbac.WithinSoloLimit(cmd.InitiatorRole, cmd.AmountKobo) {
+		return h.submitForApproval(ctx, cmd)
+	}
+
+	return h.processAndSettle(ctx, cmd)
+}
+
+// ExecuteApproved re-runs the inbound payment once a checker has signed off.
+func (h *ReceivePaymentHandler) ExecuteApproved(ctx context.Context, cmd ReceivePaymentCommand) (*ReceivePaymentResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return h.processAndSettle(ctx, cmd)
+}
+
+func (h *ReceivePaymentHandler) processAndSettle(ctx context.Context, cmd ReceivePaymentCommand) (*ReceivePaymentResult, error) {
 	// Validate receiving customer account
 	custAcct, err := h.accountProj.FindByID(ctx, cmd.CustomerAccountID)
 	if err != nil {
@@ -475,6 +552,30 @@ func (h *ReceivePaymentHandler) Handle(ctx context.Context, cmd ReceivePaymentCo
 	return &ReceivePaymentResult{
 		PaymentID: paymentID, PaymentReference: paymentRef,
 		Status: "SETTLED", SettlementReference: settlementRef,
+		AmountKobo: cmd.AmountKobo, AmountNaira: float64(cmd.AmountKobo) / 100,
+	}, nil
+}
+
+func (h *ReceivePaymentHandler) submitForApproval(ctx context.Context, cmd ReceivePaymentCommand) (*ReceivePaymentResult, error) {
+	payload, err := json.Marshal(cmd)
+	if err != nil {
+		return nil, fmt.Errorf("receive payment: marshal command for approval: %w", err)
+	}
+	approval, err := h.approvals.Submit(ctx, approvalservice.SubmitRequest{
+		TransactionType: "RECEIVE_PAYMENT",
+		AmountKobo:      cmd.AmountKobo,
+		Currency:        string(cmd.Currency),
+		CommandPayload:  payload,
+		InitiatedBy:     cmd.InitiatedBy,
+		InitiatorRole:   cmd.InitiatorRole,
+		BranchID:        cmd.InitiatorBranchID,
+		Narration:       cmd.Narration,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &ReceivePaymentResult{
+		ApprovalID: &approval.ID, Status: "AWAITING_APPROVAL",
 		AmountKobo: cmd.AmountKobo, AmountNaira: float64(cmd.AmountKobo) / 100,
 	}, nil
 }

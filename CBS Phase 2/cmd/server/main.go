@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -14,6 +15,8 @@ import (
 	accountscommands "github.com/cbs/core/internal/accounts/commands"
 	accountsprojections "github.com/cbs/core/internal/accounts/projections"
 	accountsrepository "github.com/cbs/core/internal/accounts/repository"
+	approvalsrepository "github.com/cbs/core/internal/approvals/repository"
+	approvalsservice "github.com/cbs/core/internal/approvals/service"
 	"github.com/cbs/core/config"
 	"github.com/cbs/core/internal/identity/commands"
 	"github.com/cbs/core/internal/identity/projections"
@@ -69,6 +72,13 @@ func main() {
 	}
 	defer db.Close()
 	log.Info().Msg("PostgreSQL connected")
+
+	// ── RBAC — staff role capabilities and approval ceilings ──────────────
+	rbacRegistry, err := auth.LoadRegistry(ctx, db)
+	if err != nil {
+		log.Fatal().Err(err).Msg("failed to load auth.role_limits — has migration 005 been applied?")
+	}
+	log.Info().Msg("RBAC registry loaded")
 
 	// ── Redis ─────────────────────────────────────────────────────────────
 	rdb, err := redis.Connect(ctx, redis.Config{
@@ -152,6 +162,10 @@ func main() {
 	settleEntry  := ledgercommands.NewSettleEntryHandler(entryRepo, entryProj, ledgerFeed)
 	reverseEntry := ledgercommands.NewReverseEntryHandler(entryRepo, entryProj)
 
+	// ── Approvals — maker-checker workflow ────────────────────────────────
+	approvalsRepo := approvalsrepository.NewRepository(db)
+	approvalsSvc := approvalsservice.NewService(approvalsRepo, rbacRegistry)
+
 	// ── Transactions (Phase 6) ────────────────────────────────────────────
 	cashSuspenseID := mustParseUUID(cfg.System.CashSuspenseAccountID, "CBS_SYSTEM_CASH_SUSPENSE_ACCOUNT_ID")
 	txnRepo        := txnrepository.NewTransactionRepository(es)
@@ -159,15 +173,15 @@ func main() {
 
 	transferHandler := txncommands.NewTransferHandler(
 		txnRepo, txnProj, accountProj, postEntry, settleEntry,
-		outboxWriter, auditLogger, rdb,
+		outboxWriter, auditLogger, rdb, rbacRegistry, approvalsSvc,
 	)
 	depositHandler := txncommands.NewDepositHandler(
 		txnRepo, txnProj, accountProj, postEntry, settleEntry,
-		outboxWriter, auditLogger, rdb,
+		outboxWriter, auditLogger, rdb, rbacRegistry, approvalsSvc,
 	)
 	withdrawalHandler := txncommands.NewWithdrawalHandler(
 		txnRepo, txnProj, accountProj, postEntry, settleEntry,
-		outboxWriter, auditLogger, rdb,
+		outboxWriter, auditLogger, rdb, rbacRegistry, approvalsSvc,
 	)
 
 	// ── Payments (Phase 7) ─────────────────────────────────────────────────
@@ -178,12 +192,71 @@ func main() {
 
 	sendPaymentHandler := paymentscommands.NewSendPaymentHandler(
 		paymentRepo, paymentProj, accountProj, postEntry, settleEntry,
-		outboxWriter, auditLogger, rdb,
+		outboxWriter, auditLogger, rdb, rbacRegistry, approvalsSvc,
 	)
 	receivePaymentHandler := paymentscommands.NewReceivePaymentHandler(
 		paymentRepo, paymentProj, accountProj, postEntry, settleEntry,
-		outboxWriter, auditLogger, rdb,
+		outboxWriter, auditLogger, rdb, rbacRegistry, approvalsSvc,
 	)
+
+	// Register how each transaction type is re-executed once an approval
+	// clears. Wired here (not inside the approvals package) so approvals
+	// never needs to import the transactions/payments packages.
+	approvalsSvc.RegisterExecutor("TRANSFER", func(ctx context.Context, payload json.RawMessage) (uuid.UUID, error) {
+		var cmd txncommands.TransferCommand
+		if err := json.Unmarshal(payload, &cmd); err != nil {
+			return uuid.Nil, fmt.Errorf("unmarshal TRANSFER command: %w", err)
+		}
+		result, err := transferHandler.ExecuteApproved(ctx, cmd)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		return result.TransactionID, nil
+	})
+	approvalsSvc.RegisterExecutor("DEPOSIT", func(ctx context.Context, payload json.RawMessage) (uuid.UUID, error) {
+		var cmd txncommands.DepositCommand
+		if err := json.Unmarshal(payload, &cmd); err != nil {
+			return uuid.Nil, fmt.Errorf("unmarshal DEPOSIT command: %w", err)
+		}
+		result, err := depositHandler.ExecuteApproved(ctx, cmd)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		return result.TransactionID, nil
+	})
+	approvalsSvc.RegisterExecutor("WITHDRAWAL", func(ctx context.Context, payload json.RawMessage) (uuid.UUID, error) {
+		var cmd txncommands.WithdrawalCommand
+		if err := json.Unmarshal(payload, &cmd); err != nil {
+			return uuid.Nil, fmt.Errorf("unmarshal WITHDRAWAL command: %w", err)
+		}
+		result, err := withdrawalHandler.ExecuteApproved(ctx, cmd)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		return result.TransactionID, nil
+	})
+	approvalsSvc.RegisterExecutor("SEND_PAYMENT", func(ctx context.Context, payload json.RawMessage) (uuid.UUID, error) {
+		var cmd paymentscommands.SendPaymentCommand
+		if err := json.Unmarshal(payload, &cmd); err != nil {
+			return uuid.Nil, fmt.Errorf("unmarshal SEND_PAYMENT command: %w", err)
+		}
+		result, err := sendPaymentHandler.ExecuteApproved(ctx, cmd)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		return result.PaymentID, nil
+	})
+	approvalsSvc.RegisterExecutor("RECEIVE_PAYMENT", func(ctx context.Context, payload json.RawMessage) (uuid.UUID, error) {
+		var cmd paymentscommands.ReceivePaymentCommand
+		if err := json.Unmarshal(payload, &cmd); err != nil {
+			return uuid.Nil, fmt.Errorf("unmarshal RECEIVE_PAYMENT command: %w", err)
+		}
+		result, err := receivePaymentHandler.ExecuteApproved(ctx, cmd)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		return result.PaymentID, nil
+	})
 
 	// ── Reconciliation read API (Phase 8) ─────────────────────────────────
 	reconReader := reconciliation.NewReader(db)
@@ -214,6 +287,7 @@ func main() {
 		sendPaymentHandler, receivePaymentHandler, paymentProj, nostroID, vostroID,
 	)
 	feedHandler := ledgerfeed.NewHandler(ledgerFeed, authSecret)
+	approvalHandler := handlers.NewApprovalHandler(approvalsSvc)
 
 	// ── Router with auth + rate limiting + audit ──────────────────────────
 	httpRouter := router.New(
@@ -227,8 +301,10 @@ func main() {
 		paymentHandler,
 		reconHandler,
 		feedHandler,
+		approvalHandler,
 		router.Options{
 			AuthConfig:  authCfg,
+			RBAC:        rbacRegistry,
 			RateLimiter: rateLimiter,
 			AuditLogger: auditLogger,
 			TransactionRateLimit: ratelimit.Config{

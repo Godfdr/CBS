@@ -58,7 +58,7 @@ func (h *TransactionHandler) Transfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	initiatedBy, err := initiatedByFromContext(r)
+	initiatedBy, role, branchID, err := initiatorFromContext(r)
 	if err != nil {
 		writeErrorFromDomain(w, err)
 		return
@@ -70,16 +70,18 @@ func (h *TransactionHandler) Transfer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := h.transfer.Handle(r.Context(), commands.TransferCommand{
-		IdempotencyKey:  r.Header.Get("X-Idempotency-Key"),
-		DebitAccountID:  req.DebitAccountID,
-		CreditAccountID: req.CreditAccountID,
-		AmountKobo:      amountKobo,
-		Currency:        money.Currency(req.Currency),
-		Narration:       req.Narration,
-		Reference:       req.Reference,
-		InitiatedBy:     initiatedBy,
-		Channel:         aggregate.ChannelAPI,
-		RequestID:       requestIDFromContext(r),
+		IdempotencyKey:    r.Header.Get("X-Idempotency-Key"),
+		DebitAccountID:    req.DebitAccountID,
+		CreditAccountID:   req.CreditAccountID,
+		AmountKobo:        amountKobo,
+		Currency:          money.Currency(req.Currency),
+		Narration:         req.Narration,
+		Reference:         req.Reference,
+		InitiatedBy:       initiatedBy,
+		InitiatorRole:     role,
+		InitiatorBranchID: branchID,
+		Channel:           aggregate.ChannelAPI,
+		RequestID:         requestIDFromContext(r),
 	})
 	if err != nil {
 		writeErrorFromDomain(w, err)
@@ -105,7 +107,7 @@ func (h *TransactionHandler) Deposit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	initiatedBy, err := initiatedByFromContext(r)
+	initiatedBy, role, branchID, err := initiatorFromContext(r)
 	if err != nil {
 		writeErrorFromDomain(w, err)
 		return
@@ -125,6 +127,8 @@ func (h *TransactionHandler) Deposit(w http.ResponseWriter, r *http.Request) {
 		Narration:         req.Narration,
 		Reference:         req.Reference,
 		InitiatedBy:       initiatedBy,
+		InitiatorRole:     role,
+		InitiatorBranchID: branchID,
 		Channel:           aggregate.ChannelAPI,
 		RequestID:         requestIDFromContext(r),
 	})
@@ -152,7 +156,7 @@ func (h *TransactionHandler) Withdrawal(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	initiatedBy, err := initiatedByFromContext(r)
+	initiatedBy, role, branchID, err := initiatorFromContext(r)
 	if err != nil {
 		writeErrorFromDomain(w, err)
 		return
@@ -172,6 +176,8 @@ func (h *TransactionHandler) Withdrawal(w http.ResponseWriter, r *http.Request) 
 		Narration:         req.Narration,
 		Reference:         req.Reference,
 		InitiatedBy:       initiatedBy,
+		InitiatorRole:     role,
+		InitiatorBranchID: branchID,
 		Channel:           aggregate.ChannelAPI,
 		RequestID:         requestIDFromContext(r),
 	})
@@ -224,19 +230,20 @@ func (h *TransactionHandler) ListAccountTransactions(w http.ResponseWriter, r *h
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
-// initiatedByFromContext resolves the caller's UUID from the JWT claims
-// injected by auth.Middleware — every mutating transaction is attributed to
-// the authenticated caller (auth.api_clients.id).
-func initiatedByFromContext(r *http.Request) (uuid.UUID, error) {
+// initiatorFromContext resolves the caller's UUID, role, and branch from the
+// JWT claims injected by auth.Middleware — every mutating transaction is
+// attributed to the authenticated caller (auth.api_clients.id), and the role
+// decides whether it posts immediately or needs maker-checker approval.
+func initiatorFromContext(r *http.Request) (uuid.UUID, auth.Role, *uuid.UUID, error) {
 	claims, ok := auth.ClaimsFromContext(r.Context())
 	if !ok {
-		return uuid.Nil, errors.New(errors.CodeValidation, "no authenticated caller in request context")
+		return uuid.Nil, "", nil, errors.New(errors.CodeValidation, "no authenticated caller in request context")
 	}
 	id, err := uuid.Parse(claims.Subject)
 	if err != nil {
-		return uuid.Nil, errors.New(errors.CodeValidation, "authenticated caller subject is not a valid UUID")
+		return uuid.Nil, "", nil, errors.New(errors.CodeValidation, "authenticated caller subject is not a valid UUID")
 	}
-	return id, nil
+	return id, claims.Role, claims.BranchID, nil
 }
 
 func requestIDFromContext(r *http.Request) string {

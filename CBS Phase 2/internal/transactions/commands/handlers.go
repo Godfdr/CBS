@@ -9,6 +9,7 @@ import (
 	"time"
 
 	accountsprojections "github.com/cbs/core/internal/accounts/projections"
+	approvalservice "github.com/cbs/core/internal/approvals/service"
 	ledgercommands "github.com/cbs/core/internal/ledger/commands"
 	"github.com/cbs/core/internal/shared/errors"
 	"github.com/cbs/core/internal/shared/money"
@@ -16,6 +17,7 @@ import (
 	"github.com/cbs/core/internal/transactions/projections"
 	"github.com/cbs/core/internal/transactions/repository"
 	"github.com/cbs/core/pkg/audit"
+	"github.com/cbs/core/pkg/auth"
 	"github.com/cbs/core/pkg/circuitbreaker"
 	"github.com/cbs/core/pkg/outbox"
 	"github.com/cbs/core/pkg/redis"
@@ -26,41 +28,47 @@ import (
 
 // TransferCommand is the input for a transfer between two accounts.
 type TransferCommand struct {
-	IdempotencyKey  string
-	DebitAccountID  uuid.UUID
-	CreditAccountID uuid.UUID
-	AmountKobo      int64
-	Currency        money.Currency
-	Narration       string
-	Reference       string
-	InitiatedBy     uuid.UUID
-	Channel         aggregate.Channel
-	RequestID       string
+	IdempotencyKey    string
+	DebitAccountID    uuid.UUID
+	CreditAccountID   uuid.UUID
+	AmountKobo        int64
+	Currency          money.Currency
+	Narration         string
+	Reference         string
+	InitiatedBy       uuid.UUID
+	InitiatorRole     auth.Role  // caller's role — decides whether this posts immediately or needs approval
+	InitiatorBranchID *uuid.UUID // caller's branch, carried onto the pending approval if one is created
+	Channel           aggregate.Channel
+	RequestID         string
 }
 
-// TransferResult is returned on successful transfer.
+// TransferResult is returned on successful transfer, or when the transfer is
+// queued for maker-checker approval instead of posting immediately.
 type TransferResult struct {
-	TransactionID uuid.UUID `json:"transaction_id"`
-	Status        string    `json:"status"`
-	AmountKobo    int64     `json:"amount_kobo"`
-	AmountNaira   float64   `json:"amount_naira"`
-	Currency      string    `json:"currency"`
-	DebitAccount  string    `json:"debit_account_id"`
-	CreditAccount string    `json:"credit_account_id"`
-	SettledAt     time.Time `json:"settled_at"`
+	TransactionID uuid.UUID  `json:"transaction_id,omitempty"`
+	ApprovalID    *uuid.UUID `json:"approval_id,omitempty"` // set instead of transaction_id when Status is AWAITING_APPROVAL
+	Status        string     `json:"status"`
+	AmountKobo    int64      `json:"amount_kobo"`
+	AmountNaira   float64    `json:"amount_naira"`
+	Currency      string     `json:"currency"`
+	DebitAccount  string     `json:"debit_account_id"`
+	CreditAccount string     `json:"credit_account_id"`
+	SettledAt     time.Time  `json:"settled_at,omitempty"`
 }
 
 // TransferHandler orchestrates the transfer flow using the partner's Phase 3/5 code.
 type TransferHandler struct {
-	repo          *repository.TransactionRepository
-	projection    *projections.TransactionProjection
-	accountProj   *accountsprojections.AccountProjection // Phase 3
-	postEntry     *ledgercommands.PostEntryHandler       // Phase 5
-	settleEntry   *ledgercommands.SettleEntryHandler     // Phase 5
-	outboxWriter  *outbox.Writer
-	auditLogger   *audit.Logger
-	redis         *redis.Client
-	ledgerCB      *circuitbreaker.CircuitBreaker
+	repo         *repository.TransactionRepository
+	projection   *projections.TransactionProjection
+	accountProj  *accountsprojections.AccountProjection // Phase 3
+	postEntry    *ledgercommands.PostEntryHandler        // Phase 5
+	settleEntry  *ledgercommands.SettleEntryHandler       // Phase 5
+	outboxWriter *outbox.Writer
+	auditLogger  *audit.Logger
+	redis        *redis.Client
+	rbac         *auth.Registry
+	approvals    *approvalservice.Service
+	ledgerCB     *circuitbreaker.CircuitBreaker
 }
 
 func NewTransferHandler(
@@ -72,6 +80,8 @@ func NewTransferHandler(
 	outboxWriter *outbox.Writer,
 	auditLogger *audit.Logger,
 	rdb *redis.Client,
+	rbac *auth.Registry,
+	approvals *approvalservice.Service,
 ) *TransferHandler {
 	return &TransferHandler{
 		repo:         repo,
@@ -82,6 +92,8 @@ func NewTransferHandler(
 		outboxWriter: outboxWriter,
 		auditLogger:  auditLogger,
 		redis:        rdb,
+		rbac:         rbac,
+		approvals:    approvals,
 		ledgerCB: circuitbreaker.New(circuitbreaker.Config{
 			Name:             "ledger-post-entry",
 			FailureThreshold: 5,
@@ -91,25 +103,43 @@ func NewTransferHandler(
 	}
 }
 
-// Handle executes the transfer command end-to-end.
+// Handle validates and either posts the transfer immediately (initiator's
+// solo ceiling covers the amount) or queues it for maker-checker approval.
 func (h *TransferHandler) Handle(ctx context.Context, cmd TransferCommand) (*TransferResult, error) {
-	// ── 1. Per-operation timeout ──────────────────────────────────────────
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	// ── 2. Input sanitisation ─────────────────────────────────────────────
 	if err := sanitiseTransfer(&cmd); err != nil {
 		return nil, err
 	}
 
-	// ── 3. Idempotency check — Redis ─────────────────────────────────────
 	if cached, ok, err := h.checkIdempotency(ctx, "transfer", cmd.IdempotencyKey); err != nil {
 		return nil, err
 	} else if ok {
 		return cached.(*TransferResult), nil
 	}
 
-	// ── 4. Acquire distributed lock on sender FIRST ───────────────────────
+	if !h.rbac.WithinSoloLimit(cmd.InitiatorRole, cmd.AmountKobo) {
+		return h.submitForApproval(ctx, cmd)
+	}
+
+	return h.processAndSettle(ctx, cmd)
+}
+
+// ExecuteApproved re-runs the transfer once a checker has signed off on a
+// pending approval. Business rules (balance, account status, limits) are
+// re-validated fresh — approval only waives the solo-ceiling gate, nothing
+// else, since the account state may have changed while it was pending.
+func (h *TransferHandler) ExecuteApproved(ctx context.Context, cmd TransferCommand) (*TransferResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return h.processAndSettle(ctx, cmd)
+}
+
+// processAndSettle runs the lock → validate → post → settle pipeline shared
+// by the immediate (within-ceiling) path and the post-approval execution path.
+func (h *TransferHandler) processAndSettle(ctx context.Context, cmd TransferCommand) (*TransferResult, error) {
+	// Acquire distributed lock on sender FIRST.
 	// The balance/limit check below must happen while holding this lock —
 	// otherwise two concurrent transfers can both read a stale balance,
 	// both pass the check, and both post entries, overdrawing the account
@@ -123,7 +153,7 @@ func (h *TransferHandler) Handle(ctx context.Context, cmd TransferCommand) (*Tra
 	}
 	defer h.redis.ReleaseLock(ctx, lockKey, lockToken) //nolint:errcheck
 
-	// ── 5. Load and validate accounts ────────────────────────────────────
+	// Load and validate accounts
 	debitAcct, err := h.accountProj.FindByID(ctx, cmd.DebitAccountID)
 	if err != nil {
 		return nil, err
@@ -133,12 +163,12 @@ func (h *TransferHandler) Handle(ctx context.Context, cmd TransferCommand) (*Tra
 		return nil, err
 	}
 
-	// ── 6. Business rule enforcement — now protected by the lock ──────────
+	// Business rule enforcement — now protected by the lock
 	if err := h.enforceTransferRules(ctx, cmd, debitAcct, creditAcct); err != nil {
 		return nil, err
 	}
 
-	// ── 7. Create and persist Transaction aggregate ───────────────────────
+	// Create and persist Transaction aggregate
 	txnID := uuid.New()
 	txn, err := aggregate.InitiateTransfer(aggregate.InitiateTransferParams{
 		ID:              txnID,
@@ -167,7 +197,7 @@ func (h *TransferHandler) Handle(ctx context.Context, cmd TransferCommand) (*Tra
 		InitiatedBy: cmd.InitiatedBy, OccurredAt: txn.InitiatedAt,
 	})
 
-	// ── 8. Mark PROCESSING ────────────────────────────────────────────────
+	// Mark PROCESSING
 	if err := txn.MarkProcessing(); err != nil {
 		return nil, fmt.Errorf("transfer: mark processing: %w", err)
 	}
@@ -175,7 +205,7 @@ func (h *TransferHandler) Handle(ctx context.Context, cmd TransferCommand) (*Tra
 		return nil, fmt.Errorf("transfer: save processing: %w", err)
 	}
 
-	// ── 9. Post ledger entries through circuit breaker ────────────────────
+	// Post ledger entries through circuit breaker
 	today := time.Now().UTC()
 	var debitEntryID, creditEntryID uuid.UUID
 
@@ -209,7 +239,7 @@ func (h *TransferHandler) Handle(ctx context.Context, cmd TransferCommand) (*Tra
 		return nil, errors.Wrap(errors.CodeInternal, "transfer failed during ledger posting", entryErr)
 	}
 
-	// ── 10. Settle both ledger entries ────────────────────────────────────
+	// Settle both ledger entries.
 	// Fatal on failure: the entries stay PENDING (invisible to balance/trial
 	// balance views) if settlement fails, so claiming SETTLED here would
 	// misrepresent money that never actually moved.
@@ -228,7 +258,7 @@ func (h *TransferHandler) Handle(ctx context.Context, cmd TransferCommand) (*Tra
 		return nil, errors.Wrap(errors.CodeInternal, "transfer failed while settling credit entry", err)
 	}
 
-	// ── 11. Settle the transaction ────────────────────────────────────────
+	// Settle the transaction
 	settledAt := time.Now().UTC()
 	if err := txn.Settle(); err != nil {
 		return nil, fmt.Errorf("transfer: settle transaction: %w", err)
@@ -238,23 +268,23 @@ func (h *TransferHandler) Handle(ctx context.Context, cmd TransferCommand) (*Tra
 	}
 	_ = h.projection.OnTransactionSettled(ctx, txnID, settledAt)
 
-	// ── 12. Write to outbox (guaranteed Kafka delivery) ───────────────────
+	// Write to outbox (guaranteed Kafka delivery)
 	_ = h.outboxWriter.Write(ctx, txnID.String(), "TransactionSettled", "cbs.transactions.events",
 		map[string]interface{}{
 			"event_type": "TransactionSettled", "type": "TRANSFER",
 			"transaction_id": txnID.String(), "amount_kobo": cmd.AmountKobo,
-			"currency": string(cmd.Currency),
-			"debit_account_id": cmd.DebitAccountID.String(),
+			"currency":          string(cmd.Currency),
+			"debit_account_id":  cmd.DebitAccountID.String(),
 			"credit_account_id": cmd.CreditAccountID.String(),
-			"settled_at": settledAt.Format(time.RFC3339),
+			"settled_at":        settledAt.Format(time.RFC3339),
 		})
 
-	// ── 13. Store idempotency key ─────────────────────────────────────────
+	// Store idempotency key
 	if cmd.IdempotencyKey != "" {
 		_, _ = h.redis.SetIdempotencyKey(ctx, "transfer:"+cmd.IdempotencyKey, txnID.String())
 	}
 
-	// ── 14. Audit log ─────────────────────────────────────────────────────
+	// Audit log
 	h.logAudit(ctx, cmd, txnID, "success", "")
 
 	return &TransferResult{
@@ -266,6 +296,39 @@ func (h *TransferHandler) Handle(ctx context.Context, cmd TransferCommand) (*Tra
 		DebitAccount:  cmd.DebitAccountID.String(),
 		CreditAccount: cmd.CreditAccountID.String(),
 		SettledAt:     settledAt,
+	}, nil
+}
+
+// submitForApproval queues the transfer for maker-checker sign-off instead of
+// posting it. No lock or balance check happens here — those are deferred to
+// ExecuteApproved, once the transaction is actually cleared to post.
+func (h *TransferHandler) submitForApproval(ctx context.Context, cmd TransferCommand) (*TransferResult, error) {
+	payload, err := json.Marshal(cmd)
+	if err != nil {
+		return nil, fmt.Errorf("transfer: marshal command for approval: %w", err)
+	}
+	approval, err := h.approvals.Submit(ctx, approvalservice.SubmitRequest{
+		TransactionType: "TRANSFER",
+		AmountKobo:      cmd.AmountKobo,
+		Currency:        string(cmd.Currency),
+		CommandPayload:  payload,
+		InitiatedBy:     cmd.InitiatedBy,
+		InitiatorRole:   cmd.InitiatorRole,
+		BranchID:        cmd.InitiatorBranchID,
+		Narration:       cmd.Narration,
+		Reference:       cmd.Reference,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &TransferResult{
+		ApprovalID:    &approval.ID,
+		Status:        "AWAITING_APPROVAL",
+		AmountKobo:    cmd.AmountKobo,
+		AmountNaira:   float64(cmd.AmountKobo) / 100,
+		Currency:      string(cmd.Currency),
+		DebitAccount:  cmd.DebitAccountID.String(),
+		CreditAccount: cmd.CreditAccountID.String(),
 	}, nil
 }
 
@@ -383,11 +446,11 @@ func (h *TransferHandler) logAudit(ctx context.Context, cmd TransferCommand, txn
 		return
 	}
 	details := map[string]interface{}{
-		"transaction_id":   txnID.String(),
-		"debit_account_id": cmd.DebitAccountID.String(),
+		"transaction_id":    txnID.String(),
+		"debit_account_id":  cmd.DebitAccountID.String(),
 		"credit_account_id": cmd.CreditAccountID.String(),
-		"amount_kobo":      cmd.AmountKobo,
-		"currency":         string(cmd.Currency),
+		"amount_kobo":       cmd.AmountKobo,
+		"currency":          string(cmd.Currency),
 	}
 	if errMsg != "" {
 		details["error"] = errMsg
@@ -443,19 +506,22 @@ type DepositCommand struct {
 	Narration         string
 	Reference         string
 	InitiatedBy       uuid.UUID
+	InitiatorRole     auth.Role
+	InitiatorBranchID *uuid.UUID
 	Channel           aggregate.Channel
 	RequestID         string
 }
 
-// DepositResult is returned on successful deposit.
+// DepositResult is returned on successful deposit, or when queued for approval.
 type DepositResult struct {
-	TransactionID   uuid.UUID `json:"transaction_id"`
-	Status          string    `json:"status"`
-	AmountKobo      int64     `json:"amount_kobo"`
-	AmountNaira     float64   `json:"amount_naira"`
-	Currency        string    `json:"currency"`
-	CreditAccountID string    `json:"credit_account_id"`
-	SettledAt       time.Time `json:"settled_at"`
+	TransactionID   uuid.UUID  `json:"transaction_id,omitempty"`
+	ApprovalID      *uuid.UUID `json:"approval_id,omitempty"`
+	Status          string     `json:"status"`
+	AmountKobo      int64      `json:"amount_kobo"`
+	AmountNaira     float64    `json:"amount_naira"`
+	Currency        string     `json:"currency"`
+	CreditAccountID string     `json:"credit_account_id"`
+	SettledAt       time.Time  `json:"settled_at,omitempty"`
 }
 
 // DepositHandler orchestrates the deposit flow.
@@ -468,6 +534,8 @@ type DepositHandler struct {
 	outboxWriter *outbox.Writer
 	auditLogger  *audit.Logger
 	redis        *redis.Client
+	rbac         *auth.Registry
+	approvals    *approvalservice.Service
 }
 
 func NewDepositHandler(
@@ -479,15 +547,19 @@ func NewDepositHandler(
 	outboxWriter *outbox.Writer,
 	auditLogger *audit.Logger,
 	rdb *redis.Client,
+	rbac *auth.Registry,
+	approvals *approvalservice.Service,
 ) *DepositHandler {
 	return &DepositHandler{
 		repo: repo, projection: proj, accountProj: accountProj,
 		postEntry: postEntry, settleEntry: settleEntry,
 		outboxWriter: outboxWriter, auditLogger: auditLogger, redis: rdb,
+		rbac: rbac, approvals: approvals,
 	}
 }
 
-// Handle executes the deposit command.
+// Handle executes the deposit command, or queues it for approval if the
+// amount exceeds the initiator's solo ceiling.
 func (h *DepositHandler) Handle(ctx context.Context, cmd DepositCommand) (*DepositResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -512,6 +584,21 @@ func (h *DepositHandler) Handle(ctx context.Context, cmd DepositCommand) (*Depos
 		}
 	}
 
+	if !h.rbac.WithinSoloLimit(cmd.InitiatorRole, cmd.AmountKobo) {
+		return h.submitForApproval(ctx, cmd)
+	}
+
+	return h.processAndSettle(ctx, cmd)
+}
+
+// ExecuteApproved re-runs the deposit once a checker has signed off.
+func (h *DepositHandler) ExecuteApproved(ctx context.Context, cmd DepositCommand) (*DepositResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return h.processAndSettle(ctx, cmd)
+}
+
+func (h *DepositHandler) processAndSettle(ctx context.Context, cmd DepositCommand) (*DepositResult, error) {
 	// Validate account
 	creditAcct, err := h.accountProj.FindByID(ctx, cmd.CreditAccountID)
 	if err != nil {
@@ -624,6 +711,32 @@ func (h *DepositHandler) Handle(ctx context.Context, cmd DepositCommand) (*Depos
 	}, nil
 }
 
+func (h *DepositHandler) submitForApproval(ctx context.Context, cmd DepositCommand) (*DepositResult, error) {
+	payload, err := json.Marshal(cmd)
+	if err != nil {
+		return nil, fmt.Errorf("deposit: marshal command for approval: %w", err)
+	}
+	approval, err := h.approvals.Submit(ctx, approvalservice.SubmitRequest{
+		TransactionType: "DEPOSIT",
+		AmountKobo:      cmd.AmountKobo,
+		Currency:        string(cmd.Currency),
+		CommandPayload:  payload,
+		InitiatedBy:     cmd.InitiatedBy,
+		InitiatorRole:   cmd.InitiatorRole,
+		BranchID:        cmd.InitiatorBranchID,
+		Narration:       cmd.Narration,
+		Reference:       cmd.Reference,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &DepositResult{
+		ApprovalID: &approval.ID, Status: "AWAITING_APPROVAL",
+		AmountKobo: cmd.AmountKobo, AmountNaira: float64(cmd.AmountKobo) / 100,
+		Currency: string(cmd.Currency), CreditAccountID: cmd.CreditAccountID.String(),
+	}, nil
+}
+
 // ── Withdrawal ────────────────────────────────────────────────────────────────
 
 // WithdrawalCommand holds the input for a customer withdrawal.
@@ -636,19 +749,22 @@ type WithdrawalCommand struct {
 	Narration         string
 	Reference         string
 	InitiatedBy       uuid.UUID
+	InitiatorRole     auth.Role
+	InitiatorBranchID *uuid.UUID
 	Channel           aggregate.Channel
 	RequestID         string
 }
 
-// WithdrawalResult is returned on successful withdrawal.
+// WithdrawalResult is returned on successful withdrawal, or when queued for approval.
 type WithdrawalResult struct {
-	TransactionID  uuid.UUID `json:"transaction_id"`
-	Status         string    `json:"status"`
-	AmountKobo     int64     `json:"amount_kobo"`
-	AmountNaira    float64   `json:"amount_naira"`
-	Currency       string    `json:"currency"`
-	DebitAccountID string    `json:"debit_account_id"`
-	SettledAt      time.Time `json:"settled_at"`
+	TransactionID  uuid.UUID  `json:"transaction_id,omitempty"`
+	ApprovalID     *uuid.UUID `json:"approval_id,omitempty"`
+	Status         string     `json:"status"`
+	AmountKobo     int64      `json:"amount_kobo"`
+	AmountNaira    float64    `json:"amount_naira"`
+	Currency       string     `json:"currency"`
+	DebitAccountID string     `json:"debit_account_id"`
+	SettledAt      time.Time  `json:"settled_at,omitempty"`
 }
 
 // WithdrawalHandler orchestrates the withdrawal flow.
@@ -661,6 +777,8 @@ type WithdrawalHandler struct {
 	outboxWriter *outbox.Writer
 	auditLogger  *audit.Logger
 	redis        *redis.Client
+	rbac         *auth.Registry
+	approvals    *approvalservice.Service
 }
 
 func NewWithdrawalHandler(
@@ -672,15 +790,19 @@ func NewWithdrawalHandler(
 	outboxWriter *outbox.Writer,
 	auditLogger *audit.Logger,
 	rdb *redis.Client,
+	rbac *auth.Registry,
+	approvals *approvalservice.Service,
 ) *WithdrawalHandler {
 	return &WithdrawalHandler{
 		repo: repo, projection: proj, accountProj: accountProj,
 		postEntry: postEntry, settleEntry: settleEntry,
 		outboxWriter: outboxWriter, auditLogger: auditLogger, redis: rdb,
+		rbac: rbac, approvals: approvals,
 	}
 }
 
-// Handle executes the withdrawal command.
+// Handle executes the withdrawal command, or queues it for approval if the
+// amount exceeds the initiator's solo ceiling.
 func (h *WithdrawalHandler) Handle(ctx context.Context, cmd WithdrawalCommand) (*WithdrawalResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -705,6 +827,21 @@ func (h *WithdrawalHandler) Handle(ctx context.Context, cmd WithdrawalCommand) (
 		}
 	}
 
+	if !h.rbac.WithinSoloLimit(cmd.InitiatorRole, cmd.AmountKobo) {
+		return h.submitForApproval(ctx, cmd)
+	}
+
+	return h.processAndSettle(ctx, cmd)
+}
+
+// ExecuteApproved re-runs the withdrawal once a checker has signed off.
+func (h *WithdrawalHandler) ExecuteApproved(ctx context.Context, cmd WithdrawalCommand) (*WithdrawalResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return h.processAndSettle(ctx, cmd)
+}
+
+func (h *WithdrawalHandler) processAndSettle(ctx context.Context, cmd WithdrawalCommand) (*WithdrawalResult, error) {
 	// Distributed lock — acquired BEFORE the balance/limit checks below, so
 	// they run against a consistent view. Checking balance before the lock
 	// (the original ordering) lets two concurrent withdrawals both pass the
@@ -846,6 +983,32 @@ func (h *WithdrawalHandler) Handle(ctx context.Context, cmd WithdrawalCommand) (
 		AmountKobo: cmd.AmountKobo, AmountNaira: float64(cmd.AmountKobo) / 100,
 		Currency: string(cmd.Currency), DebitAccountID: cmd.DebitAccountID.String(),
 		SettledAt: settledAt,
+	}, nil
+}
+
+func (h *WithdrawalHandler) submitForApproval(ctx context.Context, cmd WithdrawalCommand) (*WithdrawalResult, error) {
+	payload, err := json.Marshal(cmd)
+	if err != nil {
+		return nil, fmt.Errorf("withdrawal: marshal command for approval: %w", err)
+	}
+	approval, err := h.approvals.Submit(ctx, approvalservice.SubmitRequest{
+		TransactionType: "WITHDRAWAL",
+		AmountKobo:      cmd.AmountKobo,
+		Currency:        string(cmd.Currency),
+		CommandPayload:  payload,
+		InitiatedBy:     cmd.InitiatedBy,
+		InitiatorRole:   cmd.InitiatorRole,
+		BranchID:        cmd.InitiatorBranchID,
+		Narration:       cmd.Narration,
+		Reference:       cmd.Reference,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &WithdrawalResult{
+		ApprovalID: &approval.ID, Status: "AWAITING_APPROVAL",
+		AmountKobo: cmd.AmountKobo, AmountNaira: float64(cmd.AmountKobo) / 100,
+		Currency: string(cmd.Currency), DebitAccountID: cmd.DebitAccountID.String(),
 	}, nil
 }
 

@@ -18,6 +18,7 @@ import (
 // Options holds the production middleware configuration for the router.
 type Options struct {
 	AuthConfig           auth.Config
+	RBAC                 *auth.Registry // staff role capabilities and approval ceilings — wired into routes in a later phase
 	RateLimiter          *ratelimit.Limiter
 	AuditLogger          *audit.Logger
 	TransactionRateLimit ratelimit.Config
@@ -36,6 +37,7 @@ func New(
 	payment *handlers.PaymentHandler,
 	recon *reconciliation.Handler,
 	feed *ledgerfeed.Handler,
+	approval *handlers.ApprovalHandler,
 	opts Options,
 ) http.Handler {
 	r := chi.NewRouter()
@@ -135,6 +137,14 @@ func New(
 		r.Route("/reconciliation", func(r chi.Router) {
 			r.Get("/runs", recon.ListRuns)
 			r.Get("/summary", recon.Summary)
+		})
+
+		// ── Approvals — maker-checker queue ─────────────────────────────
+		r.Route("/approvals", func(r chi.Router) {
+			r.Get("/", approval.ListPending)
+			r.Get("/{id}", approval.GetApproval)
+			r.Post("/{id}/approve", approval.Approve)
+			r.Post("/{id}/reject", approval.Reject)
 		})
 	})
 

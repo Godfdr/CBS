@@ -191,6 +191,8 @@ func writeErrorFromDomain(w http.ResponseWriter, err error) {
 			writeError(w, http.StatusConflict, string(de.Code), de.Message)
 		case errors.CodeIdempotencyConflict:
 			writeError(w, http.StatusConflict, string(de.Code), de.Message)
+		case errors.CodeForbidden:
+			writeError(w, http.StatusForbidden, string(de.Code), de.Message)
 		default:
 			writeError(w, http.StatusInternalServerError, string(de.Code), de.Message)
 		}

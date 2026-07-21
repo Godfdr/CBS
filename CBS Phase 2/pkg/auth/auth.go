@@ -19,22 +19,35 @@ import (
 )
 
 // Role controls what a caller is permitted to do.
+//
+// This models a real Nigerian commercial bank staff hierarchy. It is strictly
+// internal — customers are never a role here. Customer-facing access is a
+// separate mobile app with its own auth path, built later.
+//
+// Roles are not a linear hierarchy (a Teller and a Second Signatory have
+// disjoint, not nested, capabilities), so authorization is capability-based
+// via Registry (see rbac.go) rather than a single "minimum role" ordinal
+// check like the old hasRole/RequireRole.
 type Role string
 
 const (
-	RoleAdmin    Role = "admin"    // full system access
-	RoleOperator Role = "operator" // transaction posting, account management
-	RoleViewer   Role = "viewer"   // read-only access
-	RoleSystem   Role = "system"   // internal service-to-service calls
+	RoleExecutive        Role = "executive"          // MD/CEO — full oversight, not a routine maker/checker
+	RoleHeadOfOperations Role = "head_of_operations"  // oversees all branches, high approval ceiling
+	RoleBranchManager    Role = "branch_manager"      // branch-level maker + checker up to a solo ceiling
+	RoleSecondSignatory  Role = "second_signatory"    // dedicated checker for dual-authorization
+	RoleTeller           Role = "teller"              // front desk — maker only, no approval rights
+	RoleStaff            Role = "staff"               // general internal staff — read-mostly
+	RoleSystem           Role = "system"              // internal service-to-service calls
 )
 
 // Claims holds the data embedded in a JWT token.
 type Claims struct {
-	Subject   string    `json:"sub"`            // caller UUID
-	Role      Role      `json:"role"`
-	IssuedAt  time.Time `json:"iat"`
-	ExpiresAt time.Time `json:"exp"`
-	JTI       string    `json:"jti"` // unique token ID (for revocation)
+	Subject   string     `json:"sub"`            // caller UUID
+	Role      Role       `json:"role"`
+	BranchID  *uuid.UUID `json:"branch_id,omitempty"` // nil for bank-wide roles (executive, head_of_operations, system)
+	IssuedAt  time.Time  `json:"iat"`
+	ExpiresAt time.Time  `json:"exp"`
+	JTI       string     `json:"jti"` // unique token ID (for revocation)
 }
 
 // contextKey is unexported to prevent collision with other packages.
@@ -92,8 +105,10 @@ func Middleware(cfg Config) func(http.Handler) http.Handler {
 	}
 }
 
-// RequireRole returns middleware that enforces a minimum role on a route.
-func RequireRole(required Role) func(http.Handler) http.Handler {
+// RequireCapability returns middleware that enforces a capability predicate
+// (e.g. "can initiate", "can approve") against the caller's role, looked up
+// in reg. Use the Can* helpers on Registry as the predicate.
+func RequireCapability(reg *Registry, allowed func(RoleLimits) bool, what string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			claims, ok := ClaimsFromContext(r.Context())
@@ -101,8 +116,31 @@ func RequireRole(required Role) func(http.Handler) http.Handler {
 				writeAuthError(w, "no auth context — apply auth middleware first")
 				return
 			}
-			if !hasRole(claims.Role, required) {
-				writeForbiddenError(w, fmt.Sprintf("role %s is required, caller has %s", required, claims.Role))
+			limits, ok := reg.Get(claims.Role)
+			if !ok || !allowed(limits) {
+				writeForbiddenError(w, fmt.Sprintf("role %s is not permitted to %s", claims.Role, what))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RequireAnyRole returns middleware that only admits the exact roles listed.
+func RequireAnyRole(roles ...Role) func(http.Handler) http.Handler {
+	allowed := make(map[Role]bool, len(roles))
+	for _, r := range roles {
+		allowed[r] = true
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims, ok := ClaimsFromContext(r.Context())
+			if !ok {
+				writeAuthError(w, "no auth context — apply auth middleware first")
+				return
+			}
+			if !allowed[claims.Role] {
+				writeForbiddenError(w, fmt.Sprintf("caller role %s is not permitted for this route", claims.Role))
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -116,12 +154,14 @@ func ClaimsFromContext(ctx context.Context) (*Claims, bool) {
 	return c, ok
 }
 
-// GenerateToken creates a signed JWT token for the given subject and role.
-// Used by /auth/token endpoint and in tests.
-func GenerateToken(subject string, role Role, secret string, expiry time.Duration) (string, error) {
+// GenerateToken creates a signed JWT token for the given subject, role, and
+// branch. branchID is nil for bank-wide roles (executive, head_of_operations,
+// system). Used by /auth/token endpoint and in tests.
+func GenerateToken(subject string, role Role, branchID *uuid.UUID, secret string, expiry time.Duration) (string, error) {
 	claims := Claims{
 		Subject:   subject,
 		Role:      role,
+		BranchID:  branchID,
 		IssuedAt:  time.Now().UTC(),
 		ExpiresAt: time.Now().UTC().Add(expiry),
 		JTI:       uuid.New().String(),
@@ -190,15 +230,6 @@ func sign(input, secret string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(input))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-}
-
-// hasRole returns true if the caller's role is >= the required role.
-// Role hierarchy: system > admin > operator > viewer
-func hasRole(have, need Role) bool {
-	order := map[Role]int{
-		RoleViewer: 1, RoleOperator: 2, RoleAdmin: 3, RoleSystem: 4,
-	}
-	return order[have] >= order[need]
 }
 
 func writeAuthError(w http.ResponseWriter, msg string) {

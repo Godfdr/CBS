@@ -73,6 +73,12 @@ func (h *PaymentHandler) Send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	initiatedBy, role, branchID, err := initiatorFromContext(r)
+	if err != nil {
+		writeErrorFromDomain(w, err)
+		return
+	}
+
 	result, err := h.sendHandler.Handle(r.Context(), commands.SendPaymentCommand{
 		IdempotencyKey:            idempotencyKey,
 		CustomerAccountID:         acctID,
@@ -84,6 +90,9 @@ func (h *PaymentHandler) Send(w http.ResponseWriter, r *http.Request) {
 		CounterpartyBankName:      req.CounterpartyBankName,
 		CounterpartyName:          req.CounterpartyName,
 		Narration:                 req.Narration,
+		InitiatedBy:               initiatedBy,
+		InitiatorRole:             role,
+		InitiatorBranchID:         branchID,
 		RequestID:                 r.Header.Get("X-Request-ID"),
 	})
 	if err != nil {
@@ -137,6 +146,12 @@ func (h *PaymentHandler) Receive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	initiatedBy, role, branchID, err := initiatorFromContext(r)
+	if err != nil {
+		writeErrorFromDomain(w, err)
+		return
+	}
+
 	result, err := h.receiveHandler.Handle(r.Context(), commands.ReceivePaymentCommand{
 		IdempotencyKey:            idempotencyKey,
 		CustomerAccountID:         acctID,
@@ -148,6 +163,9 @@ func (h *PaymentHandler) Receive(w http.ResponseWriter, r *http.Request) {
 		CounterpartyBankName:      req.CounterpartyBankName,
 		CounterpartyName:          req.CounterpartyName,
 		Narration:                 req.Narration,
+		InitiatedBy:               initiatedBy,
+		InitiatorRole:             role,
+		InitiatorBranchID:         branchID,
 		RequestID:                 r.Header.Get("X-Request-ID"),
 	})
 	if err != nil {
