@@ -436,6 +436,60 @@ export function sendPayment(payload: SendPaymentPayload, idempotencyKey: string)
   });
 }
 
+// ── Approvals — maker-checker queue ─────────────────────────────────────────
+
+export interface PendingApproval {
+  id: string;
+  transaction_type: 'TRANSFER' | 'DEPOSIT' | 'WITHDRAWAL' | 'SEND_PAYMENT' | 'RECEIVE_PAYMENT';
+  amount_kobo: number;
+  currency: string;
+  initiated_by: string;
+  initiator_role: string;
+  branch_id?: string;
+  narration?: string;
+  reference?: string;
+  required_approvals: 1 | 2;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'FAILED';
+  resulting_transaction_id?: string;
+  failure_reason?: string;
+  created_at: string;
+  decided_at?: string;
+}
+
+export interface ApprovalSignoff {
+  id: string;
+  approval_id: string;
+  approver_id: string;
+  approver_role: string;
+  decision: 'APPROVE' | 'REJECT';
+  comment?: string;
+  decided_at: string;
+}
+
+export function listApprovals(limit = 50, offset = 0) {
+  return request<{ data: PendingApproval[]; total: number; limit: number; offset: number }>(
+    `/api/v1/approvals?limit=${limit}&offset=${offset}`
+  );
+}
+
+export function getApproval(id: string) {
+  return request<{ approval: PendingApproval; signoffs: ApprovalSignoff[] }>(`/api/v1/approvals/${id}`);
+}
+
+export function approveRequest(id: string, comment?: string) {
+  return request<PendingApproval>(`/api/v1/approvals/${id}/approve`, {
+    method: 'POST',
+    body: { comment: comment ?? '' },
+  });
+}
+
+export function rejectRequest(id: string, comment?: string) {
+  return request<PendingApproval>(`/api/v1/approvals/${id}/reject`, {
+    method: 'POST',
+    body: { comment: comment ?? '' },
+  });
+}
+
 // ── Live ledger feed (WebSocket) ────────────────────────────────────────────
 
 export interface LedgerFeedEntry {

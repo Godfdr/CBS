@@ -1,24 +1,46 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import DashboardLayout from '../components/layout/DashboardLayout';
+import Breadcrumbs from '../components/ui/Breadcrumbs';
+import Card from '../components/ui/Card';
+import Button from '../components/ui/Button';
 import StatusPill from '../components/ui/StatusPill';
+import EmptyState from '../components/ui/EmptyState';
+import { SkeletonTableRows } from '../components/ui/SkeletonRows';
+import SearchInput from '../components/ui/SearchInput';
+import Pagination from '../components/ui/Pagination';
+import SortableHeader, { type SortDir } from '../components/ui/SortableHeader';
+import StepBar, { wizardSteps } from '../components/ui/StepBar';
+import FormField, { inputClass } from '../components/ui/FormField';
+import { ReviewRow } from '../components/ui/ReviewRow';
+import SuccessPanel from '../components/ui/SuccessPanel';
+import { IconPlus, IconAccounts } from '../components/ui/icons';
 import * as api from '../lib/api';
 import { formatNaira, generateIdempotencyKey } from '../lib/format';
+
+const LIMIT = 20;
+const STATUS_OPTIONS = ['All', 'ACTIVE', 'FROZEN', 'CLOSED'];
 
 export default function Accounts() {
   const [accounts, setAccounts] = useState<api.Account[]>([]);
   const [balances, setBalances] = useState<Record<string, api.Balance>>({});
   const [total, setTotal] = useState(0);
+  const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showWizard, setShowWizard] = useState(false);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('All');
+  const [sortKey, setSortKey] = useState<'balance' | null>(null);
+  const [sortDir, setSortDir] = useState<SortDir>('desc');
 
-  async function load() {
+  async function load(nextOffset = offset) {
     setLoading(true);
     try {
-      const res = await api.listAccounts(50, 0);
+      const res = await api.listAccounts(LIMIT, nextOffset);
       setAccounts(res.data ?? []);
       setTotal(res.total ?? 0);
+      setOffset(nextOffset);
 
       const balMap: Record<string, api.Balance> = {};
       await Promise.all(
@@ -34,58 +56,97 @@ export default function Accounts() {
     }
   }
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(0); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+
+  const visible = useMemo(() => {
+    const filtered = accounts.filter((a) => {
+      if (statusFilter !== 'All' && a.status.toUpperCase() !== statusFilter) return false;
+      if (!search.trim()) return true;
+      return a.account_number.toLowerCase().includes(search.trim().toLowerCase());
+    });
+    if (sortKey === 'balance') {
+      filtered.sort((a, b) => {
+        const diff = (balances[a.id]?.balance_kobo ?? 0) - (balances[b.id]?.balance_kobo ?? 0);
+        return sortDir === 'asc' ? diff : -diff;
+      });
+    }
+    return filtered;
+  }, [accounts, search, statusFilter, sortKey, sortDir, balances]);
+
+  function handleSort(key: 'balance') {
+    if (sortKey === key) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    else { setSortKey(key); setSortDir('desc'); }
+  }
 
   return (
     <DashboardLayout>
+      <Breadcrumbs items={[{ label: 'Accounts' }]} />
       <div className="flex items-start justify-between mb-6">
         <div>
           <h1 className="text-[22px] font-bold tracking-tight mb-1">Accounts</h1>
           <p className="text-sm text-slate-500">{total} accounts across all customers</p>
         </div>
-        <button onClick={() => setShowWizard(true)} className="bg-brand-600 hover:bg-brand-500 text-white text-sm font-semibold px-4 py-2.5 rounded-lg flex items-center gap-2">
-          <IconPlus /> Open Account
-        </button>
+        <Button variant="primary" onClick={() => setShowWizard(true)}>
+          <IconPlus size={14} /> Open Account
+        </Button>
       </div>
 
       {error && <div className="bg-danger-bg text-danger text-sm rounded-lg px-4 py-3 mb-5">{error}</div>}
 
-      <div className="bg-white border border-border rounded-2xl overflow-hidden">
-        <table className="w-full">
-          <thead>
-            <tr className="text-left text-[11px] uppercase tracking-wide text-slate-400 font-bold bg-surface">
-              <th className="px-5 py-3">Account Number</th>
-              <th className="px-5 py-3">Type</th>
-              <th className="px-5 py-3">Currency</th>
-              <th className="px-5 py-3 text-right">Balance</th>
-              <th className="px-5 py-3">Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
-              <tr><td colSpan={5} className="text-center py-10 text-slate-400 text-sm">Loading accounts…</td></tr>
-            ) : accounts.length === 0 ? (
-              <tr><td colSpan={5} className="text-center py-10 text-slate-400 text-sm">No accounts opened yet.</td></tr>
-            ) : (
-              accounts.map((a) => (
-                <tr key={a.id} className="border-t border-slate-50 hover:bg-surface">
-                  <td className="px-5 py-3.5">
-                    <Link to={`/accounts/${a.id}`} className="font-mono text-[13px] font-semibold text-brand-600 hover:underline">{a.account_number}</Link>
-                  </td>
-                  <td className="px-5 py-3.5 text-[13px] text-slate-600">{a.account_type}</td>
-                  <td className="px-5 py-3.5 text-[13px] text-slate-600">{a.currency}</td>
-                  <td className="px-5 py-3.5 text-right font-mono font-semibold text-[13px]">
-                    {balances[a.id] ? formatNaira(balances[a.id].balance_kobo) : '—'}
-                  </td>
-                  <td className="px-5 py-3.5"><StatusPill status={a.status} /></td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+      <div className="flex items-center gap-3 mb-4">
+        <SearchInput value={search} onChange={setSearch} placeholder="Search by account number…" />
+        <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className={`${inputClass()} max-w-[160px]`}>
+          {STATUS_OPTIONS.map((s) => <option key={s} value={s}>{s === 'All' ? 'All statuses' : s}</option>)}
+        </select>
       </div>
 
-      {showWizard && <OpenAccountWizard onClose={() => setShowWizard(false)} onCreated={() => { setShowWizard(false); load(); }} />}
+      <Card padding="none" className="overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full">
+            <thead>
+              <tr className="text-left text-[11px] uppercase tracking-wide text-slate-400 font-bold bg-surface">
+                <th className="px-5 py-3">Account Number</th>
+                <th className="px-5 py-3">Type</th>
+                <th className="px-5 py-3">Currency</th>
+                <SortableHeader label="Balance" sortKey="balance" activeKey={sortKey} dir={sortDir} onSort={handleSort} align="right" />
+                <th className="px-5 py-3">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <SkeletonTableRows colCount={5} />
+              ) : visible.length === 0 ? (
+                <tr>
+                  <td colSpan={5}>
+                    <EmptyState
+                      icon={<IconAccounts size={18} />}
+                      title={accounts.length === 0 ? 'No accounts opened yet' : 'No accounts match your filters'}
+                      description={accounts.length === 0 ? 'Open one to get started.' : 'Try a different search term or status.'}
+                    />
+                  </td>
+                </tr>
+              ) : (
+                visible.map((a) => (
+                  <tr key={a.id} className="border-t border-slate-50 hover:bg-surface">
+                    <td className="px-5 py-3.5">
+                      <Link to={`/accounts/${a.id}`} className="font-mono text-[13px] font-semibold text-brand-600 hover:underline">{a.account_number}</Link>
+                    </td>
+                    <td className="px-5 py-3.5 text-[13px] text-slate-600">{a.account_type}</td>
+                    <td className="px-5 py-3.5 text-[13px] text-slate-600">{a.currency}</td>
+                    <td className="px-5 py-3.5 text-right font-mono font-semibold text-[13px]">
+                      {balances[a.id] ? formatNaira(balances[a.id].balance_kobo) : '—'}
+                    </td>
+                    <td className="px-5 py-3.5"><StatusPill status={a.status} /></td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+        <Pagination offset={offset} limit={LIMIT} total={total} onPrev={() => load(Math.max(0, offset - LIMIT))} onNext={() => load(offset + LIMIT)} />
+      </Card>
+
+      {showWizard && <OpenAccountWizard onClose={() => setShowWizard(false)} onCreated={() => { setShowWizard(false); load(0); }} />}
     </DashboardLayout>
   );
 }
@@ -153,14 +214,14 @@ function OpenAccountWizard({ onClose, onCreated }: { onClose: () => void; onCrea
 
         <div className="grid grid-cols-[1fr_300px] flex-1 overflow-hidden">
           <div className="p-7 overflow-y-auto">
-            <StepBar step={step} labels={['Customer', 'Product', 'Limits & Controls', 'Review & Confirm']} />
+            <StepBar steps={wizardSteps(['Customer', 'Product', 'Limits & Controls', 'Review & Confirm'], step - 1)} />
 
             {!result ? (
               <>
                 {step === 1 && (
                   <form onSubmit={next} className="space-y-4 mt-6">
-                    <Field label="Customer *">
-                      <select required value={customerId} onChange={(e) => setCustomerId(e.target.value)} className="input">
+                    <FormField label="Customer" required>
+                      <select required value={customerId} onChange={(e) => setCustomerId(e.target.value)} className={inputClass()}>
                         <option value="">Select customer…</option>
                         {customers.map((c) => (
                           <option key={c.id} value={c.id}>
@@ -168,9 +229,9 @@ function OpenAccountWizard({ onClose, onCreated }: { onClose: () => void; onCrea
                           </option>
                         ))}
                       </select>
-                    </Field>
+                    </FormField>
                     <div className="flex justify-end pt-3">
-                      <button type="submit" disabled={!customerId} className="bg-brand-600 hover:bg-brand-500 disabled:opacity-50 text-white text-sm font-semibold px-5 py-2.5 rounded-lg">Continue →</button>
+                      <Button type="submit" variant="primary" disabled={!customerId}>Continue →</Button>
                     </div>
                   </form>
                 )}
@@ -195,32 +256,32 @@ function OpenAccountWizard({ onClose, onCreated }: { onClose: () => void; onCrea
                           <div className="font-mono text-[11px] text-slate-400">{p.product_code}</div>
                         </button>
                       ))}
-                      {products.length === 0 && <div className="text-center py-6 text-slate-400 text-sm">No products available — seed products first.</div>}
+                      {products.length === 0 && <EmptyState title="No products available" description="Seed products first." compact />}
                     </div>
-                    <Field label="Account Currency">
-                      <select value={currency} onChange={(e) => setCurrency(e.target.value)} className="input">
+                    <FormField label="Account Currency">
+                      <select value={currency} onChange={(e) => setCurrency(e.target.value)} className={inputClass()}>
                         <option value="NGN">NGN — Nigerian Naira</option>
                         <option value="USD">USD — US Dollar</option>
                       </select>
-                    </Field>
+                    </FormField>
                     <div className="flex justify-between pt-3">
-                      <button type="button" onClick={back} className="border border-border text-sm font-semibold px-5 py-2.5 rounded-lg">← Back</button>
-                      <button type="submit" disabled={!productId} className="bg-brand-600 hover:bg-brand-500 disabled:opacity-50 text-white text-sm font-semibold px-5 py-2.5 rounded-lg">Continue →</button>
+                      <Button type="button" variant="secondary" onClick={back}>← Back</Button>
+                      <Button type="submit" variant="primary" disabled={!productId}>Continue →</Button>
                     </div>
                   </form>
                 )}
 
                 {step === 3 && (
                   <form onSubmit={next} className="space-y-4 mt-6">
-                    <Field label="Daily Debit Limit (₦)">
-                      <input type="number" value={dailyDebitLimit} onChange={(e) => setDailyDebitLimit(e.target.value)} className="input" />
-                    </Field>
-                    <Field label="Single Transaction Limit (₦)">
-                      <input type="number" value={singleTxnLimit} onChange={(e) => setSingleTxnLimit(e.target.value)} className="input" />
-                    </Field>
+                    <FormField label="Daily Debit Limit (₦)">
+                      <input type="number" min="0" value={dailyDebitLimit} onChange={(e) => setDailyDebitLimit(e.target.value)} className={inputClass()} />
+                    </FormField>
+                    <FormField label="Single Transaction Limit (₦)">
+                      <input type="number" min="0" value={singleTxnLimit} onChange={(e) => setSingleTxnLimit(e.target.value)} className={inputClass()} />
+                    </FormField>
                     <div className="flex justify-between pt-3">
-                      <button type="button" onClick={back} className="border border-border text-sm font-semibold px-5 py-2.5 rounded-lg">← Back</button>
-                      <button type="submit" className="bg-brand-600 hover:bg-brand-500 text-white text-sm font-semibold px-5 py-2.5 rounded-lg">Continue →</button>
+                      <Button type="button" variant="secondary" onClick={back}>← Back</Button>
+                      <Button type="submit" variant="primary">Continue →</Button>
                     </div>
                   </form>
                 )}
@@ -232,30 +293,24 @@ function OpenAccountWizard({ onClose, onCreated }: { onClose: () => void; onCrea
                       <ReviewRow label="Customer" value={selectedCustomer ? (selectedCustomer.customer_type === 'CORPORATE' ? selectedCustomer.company_name! : `${selectedCustomer.first_name} ${selectedCustomer.last_name}`) : '—'} bold />
                       <ReviewRow label="Product" value={selectedProduct?.product_name ?? '—'} />
                       <ReviewRow label="Currency" value={currency} />
-                      <ReviewRow label="Daily Debit Limit" value={`₦${parseFloat(dailyDebitLimit || '0').toLocaleString()}`} />
-                      <ReviewRow label="Single Txn Limit" value={`₦${parseFloat(singleTxnLimit || '0').toLocaleString()}`} />
+                      <ReviewRow label="Daily Debit Limit" value={formatNaira(Math.round(parseFloat(dailyDebitLimit || '0') * 100))} />
+                      <ReviewRow label="Single Txn Limit" value={formatNaira(Math.round(parseFloat(singleTxnLimit || '0') * 100))} />
                     </div>
                     {error && <div className="bg-danger-bg text-danger text-sm rounded-lg px-3 py-2 mb-4">{error}</div>}
                     <div className="flex justify-between">
-                      <button type="button" onClick={back} className="border border-border text-sm font-semibold px-5 py-2.5 rounded-lg">← Back</button>
-                      <button onClick={handleConfirm} disabled={submitting} className="bg-brand-600 hover:bg-brand-500 disabled:opacity-60 text-white text-sm font-semibold px-5 py-2.5 rounded-lg">
+                      <Button variant="secondary" onClick={back}>← Back</Button>
+                      <Button variant="primary" onClick={handleConfirm} disabled={submitting}>
                         {submitting ? 'Opening…' : 'Confirm & Open Account'}
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 )}
               </>
             ) : (
-              <div className="text-center py-10">
-                <div className="w-14 h-14 rounded-full bg-success-bg text-success flex items-center justify-center mx-auto mb-4">
-                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M20 6L9 17l-5-5"/></svg>
-                </div>
-                <h3 className="text-lg font-bold mb-1">Account Opened</h3>
-                <div className="text-xl font-bold font-mono text-brand-600 mb-1">{result.account_number}</div>
-                <div className="text-xs text-slate-400 mb-6">Balance: ₦0.00</div>
+              <SuccessPanel title="Account Opened" headline={result.account_number} subline="Balance: ₦0.00">
                 <Link to={`/accounts/${result.id}`} className="block bg-brand-600 hover:bg-brand-500 text-white rounded-lg py-2.5 text-sm font-semibold mb-2">View Account</Link>
-                <button onClick={onCreated} className="w-full border border-border rounded-lg py-2.5 text-sm font-semibold">Done</button>
-              </div>
+                <Button variant="secondary" className="w-full" onClick={onCreated}>Done</Button>
+              </SuccessPanel>
             )}
           </div>
 
@@ -284,48 +339,13 @@ function OpenAccountWizard({ onClose, onCreated }: { onClose: () => void; onCrea
             )}
 
             <div className="space-y-3 text-[12.5px] mt-4">
-              <SummaryRow label="Currency" value={currency} />
-              <SummaryRow label="Daily Limit" value={`₦${parseFloat(dailyDebitLimit || '0').toLocaleString()}`} />
-              <SummaryRow label="Single Txn Limit" value={`₦${parseFloat(singleTxnLimit || '0').toLocaleString()}`} />
+              <ReviewRow label="Currency" value={currency} />
+              <ReviewRow label="Daily Limit" value={formatNaira(Math.round(parseFloat(dailyDebitLimit || '0') * 100))} />
+              <ReviewRow label="Single Txn Limit" value={formatNaira(Math.round(parseFloat(singleTxnLimit || '0') * 100))} />
             </div>
           </div>
         </div>
       </div>
-      <style>{`.input { width: 100%; border: 1px solid #e6eaf0; border-radius: 8px; padding: 9px 12px; font-size: 13.5px; } .input:focus { outline: none; box-shadow: 0 0 0 3px rgba(27,79,216,0.15); border-color: #1B4FD8; }`}</style>
     </div>
   );
 }
-
-function StepBar({ step, labels }: { step: Step; labels: string[] }) {
-  return (
-    <div className="flex items-center">
-      {labels.map((label, i) => {
-        const num = (i + 1) as Step;
-        const done = step > num;
-        const active = step === num;
-        return (
-          <div key={label} className="flex items-center flex-1 last:flex-none">
-            <div className="flex items-center gap-2">
-              <div className={`w-6.5 h-6.5 rounded-full flex items-center justify-center text-[11px] font-bold ${done ? 'bg-success text-white' : active ? 'bg-brand-600 text-white' : 'bg-slate-200 text-slate-400'}`}>
-                {done ? '✓' : num}
-              </div>
-              <span className={`text-[12px] font-semibold whitespace-nowrap ${active || done ? 'text-navy-950' : 'text-slate-400'}`}>{label}</span>
-            </div>
-            {i < labels.length - 1 && <div className={`flex-1 h-[1.5px] mx-3 ${done ? 'bg-success' : 'bg-slate-200'}`} />}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return <div><label className="block text-[12.5px] font-semibold mb-1.5">{label}</label>{children}</div>;
-}
-function ReviewRow({ label, value, bold }: { label: string; value: string; bold?: boolean }) {
-  return <div className="flex justify-between text-[13px]"><span className="text-slate-500">{label}</span><span className={bold ? 'font-bold' : 'font-medium'}>{value}</span></div>;
-}
-function SummaryRow({ label, value }: { label: string; value: string }) {
-  return <div className="flex justify-between border-b border-white pb-2.5"><span className="text-slate-500">{label}</span><span className="font-semibold">{value}</span></div>;
-}
-function IconPlus() { return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M12 5v14M5 12h14"/></svg>; }

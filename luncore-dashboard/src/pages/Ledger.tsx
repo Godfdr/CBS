@@ -1,5 +1,9 @@
 import { useEffect, useState } from 'react';
 import DashboardLayout from '../components/layout/DashboardLayout';
+import Breadcrumbs from '../components/ui/Breadcrumbs';
+import Card from '../components/ui/Card';
+import EmptyState from '../components/ui/EmptyState';
+import { IconCheck } from '../components/ui/icons';
 import * as api from '../lib/api';
 import { formatNaira, formatDateTime } from '../lib/format';
 
@@ -43,6 +47,7 @@ export default function Ledger() {
 
   return (
     <DashboardLayout>
+      <Breadcrumbs items={[{ label: 'Ledger & Trial Balance' }]} />
       <div className="mb-7">
         <h1 className="text-[22px] font-bold tracking-tight mb-1">Ledger &amp; Trial Balance</h1>
         <p className="text-sm text-slate-500">
@@ -51,7 +56,7 @@ export default function Ledger() {
         </p>
       </div>
 
-      <div className="bg-white border border-border rounded-2xl p-12 text-center mb-6">
+      <Card padding="lg" className="text-center mb-6">
         <div className="text-sm text-slate-500 mb-3">System-wide Trial Balance</div>
         <div className={`text-[56px] font-extrabold font-mono tracking-tight ${tb?.is_balanced ? 'text-success' : 'text-danger'}`}>
           {loading ? '—' : formatNaira(tb?.difference_kobo ?? 0)}
@@ -61,24 +66,23 @@ export default function Ledger() {
         </div>
         {!loading && (
           <div className={`inline-flex items-center gap-2 mt-5 text-sm font-bold px-5 py-2 rounded-full ${tb?.is_balanced ? 'bg-success-bg text-success' : 'bg-danger-bg text-danger'}`}>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M20 6L9 17l-5-5"/></svg>
-            {tb?.is_balanced ? 'System Balanced' : 'Out of Balance — Investigate Immediately'}
+            <IconCheck size={15} /> {tb?.is_balanced ? 'System Balanced' : 'Out of Balance — Investigate Immediately'}
           </div>
         )}
-      </div>
+      </Card>
 
       <div className="grid grid-cols-2 gap-5">
-        <div className="bg-white border border-border rounded-2xl p-6 text-center">
+        <Card className="text-center">
           <div className="text-xs text-slate-500 mb-2">Total Debits</div>
           <div className="text-2xl font-bold font-mono">{loading ? '—' : formatNaira(tb?.total_debits_kobo ?? 0)}</div>
-        </div>
-        <div className="bg-white border border-border rounded-2xl p-6 text-center">
+        </Card>
+        <Card className="text-center">
           <div className="text-xs text-slate-500 mb-2">Total Credits</div>
           <div className="text-2xl font-bold font-mono">{loading ? '—' : formatNaira(tb?.total_credits_kobo ?? 0)}</div>
-        </div>
+        </Card>
       </div>
 
-      <div className="bg-white border border-border rounded-2xl overflow-hidden mt-6">
+      <Card padding="none" className="overflow-hidden mt-6">
         <div className="px-5 py-4 border-b border-slate-50 flex items-center justify-between">
           <div className="text-[15px] font-bold">Live Ledger Feed</div>
           <div className={`flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full uppercase tracking-wide ${feedConnected ? 'bg-success-bg text-success' : 'bg-slate-100 text-slate-500'}`}>
@@ -87,9 +91,7 @@ export default function Ledger() {
           </div>
         </div>
         {feed.length === 0 ? (
-          <div className="text-center py-10 text-slate-400 text-sm">
-            Waiting for entries to settle — post a transaction or payment to see it appear here in real time.
-          </div>
+          <EmptyState title="Waiting for entries to settle" description="Post a transaction or payment to see it appear here in real time." />
         ) : (
           <div className="max-h-80 overflow-y-auto">
             {feed.map((e, i) => (
@@ -110,7 +112,7 @@ export default function Ledger() {
             ))}
           </div>
         )}
-      </div>
+      </Card>
 
       <div className="bg-info-bg border border-blue-100 rounded-2xl p-5 mt-6 text-[13px] text-navy-950 leading-relaxed">
         <b>Why this matters:</b> Every transaction in LunCore posts exactly two ledger entries — a debit and a credit of equal amount.

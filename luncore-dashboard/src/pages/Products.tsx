@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 import DashboardLayout from '../components/layout/DashboardLayout';
+import Breadcrumbs from '../components/ui/Breadcrumbs';
+import Card from '../components/ui/Card';
 import StatusPill from '../components/ui/StatusPill';
+import EmptyState from '../components/ui/EmptyState';
+import SkeletonRows from '../components/ui/SkeletonRows';
+import { IconProducts } from '../components/ui/icons';
 import * as api from '../lib/api';
 import { formatNaira } from '../lib/format';
 
@@ -38,26 +43,31 @@ export default function Products() {
 
   return (
     <DashboardLayout>
+      <Breadcrumbs items={[{ label: 'Products' }]} />
       <div className="mb-6">
         <h1 className="text-[22px] font-bold tracking-tight mb-1">Products</h1>
         <p className="text-sm text-slate-500">Financial product catalogue — the rules that govern every account.</p>
       </div>
 
       {loading ? (
-        <div className="text-center py-16 text-slate-400 text-sm">Loading products…</div>
+        <SkeletonRows rows={4} />
       ) : products.length === 0 ? (
-        <div className="bg-white border border-border rounded-2xl p-10 text-center text-slate-400 text-sm">
-          No products seeded yet. Create one via <code className="font-mono">POST /api/v1/products</code>.
-        </div>
+        <Card className="text-center">
+          <EmptyState
+            icon={<IconProducts size={20} />}
+            title="No products seeded yet"
+            description={<>Create one via <code className="font-mono">POST /api/v1/products</code>.</>}
+          />
+        </Card>
       ) : (
         <div className="grid grid-cols-[280px_1fr] gap-5">
           {/* Product list */}
-          <div className="bg-white border border-border rounded-2xl p-3 h-fit">
+          <Card padding="sm" className="h-fit">
             {products.map((p) => (
               <button
                 key={p.id}
                 onClick={() => setSelected(p)}
-                className={`w-full text-left px-3.5 py-3 rounded-xl mb-1 transition-colors ${
+                className={`w-full text-left px-3.5 py-3 rounded-xl mb-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40 ${
                   selected?.id === p.id ? 'bg-brand-600 text-white' : 'hover:bg-surface'
                 }`}
               >
@@ -65,12 +75,12 @@ export default function Products() {
                 <div className={`text-[11px] font-mono mt-0.5 ${selected?.id === p.id ? 'text-blue-100' : 'text-slate-400'}`}>{p.product_code}</div>
               </button>
             ))}
-          </div>
+          </Card>
 
           {/* Product detail */}
           {selected && (
             <div className="space-y-5">
-              <div className="bg-white border border-border rounded-2xl p-5">
+              <Card>
                 <div className="flex items-start justify-between mb-4">
                   <div>
                     <div className="text-[17px] font-bold">{selected.product_name}</div>
@@ -83,14 +93,14 @@ export default function Products() {
                   <MiniStat label="Currency" value={selected.currency} />
                   <MiniStat label="Min KYC Tier" value={`Tier ${selected.min_kyc_tier}`} />
                 </div>
-              </div>
+              </Card>
 
-              <div className="bg-white border border-border rounded-2xl p-5">
+              <Card>
                 <div className="text-[15px] font-bold mb-4">Interest Rules</div>
                 {rulesLoading ? (
-                  <div className="text-center py-6 text-slate-400 text-sm">Loading…</div>
+                  <SkeletonRows compact rows={2} />
                 ) : interestRules.length === 0 ? (
-                  <div className="text-center py-6 text-slate-400 text-sm">No interest rules configured for this product.</div>
+                  <EmptyState title="No interest rules configured for this product." compact />
                 ) : (
                   <table className="w-full">
                     <thead>
@@ -115,14 +125,14 @@ export default function Products() {
                     </tbody>
                   </table>
                 )}
-              </div>
+              </Card>
 
-              <div className="bg-white border border-border rounded-2xl p-5">
+              <Card>
                 <div className="text-[15px] font-bold mb-4">Fee Rules</div>
                 {rulesLoading ? (
-                  <div className="text-center py-6 text-slate-400 text-sm">Loading…</div>
+                  <SkeletonRows compact rows={2} />
                 ) : feeRules.length === 0 ? (
-                  <div className="text-center py-6 text-slate-400 text-sm">No fee rules configured for this product.</div>
+                  <EmptyState title="No fee rules configured for this product." compact />
                 ) : (
                   <table className="w-full">
                     <thead>
@@ -149,7 +159,7 @@ export default function Products() {
                     </tbody>
                   </table>
                 )}
-              </div>
+              </Card>
             </div>
           )}
         </div>
