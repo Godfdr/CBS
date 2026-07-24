@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import DashboardLayout from '../components/layout/DashboardLayout';
+import Breadcrumbs from '../components/ui/Breadcrumbs';
+import Card from '../components/ui/Card';
 import StatusPill from '../components/ui/StatusPill';
+import InfoRow from '../components/ui/InfoRow';
+import EmptyState from '../components/ui/EmptyState';
+import SkeletonRows from '../components/ui/SkeletonRows';
+import { IconAccounts } from '../components/ui/icons';
 import * as api from '../lib/api';
 import { customerDisplayName, formatDateTime, formatNaira } from '../lib/format';
 
@@ -45,7 +51,8 @@ export default function CustomerDetail() {
   if (loading) {
     return (
       <DashboardLayout>
-        <div className="text-center py-20 text-slate-400">Loading customer…</div>
+        <Breadcrumbs items={[{ label: 'Customers', to: '/customers' }, { label: 'Loading…' }]} />
+        <SkeletonRows rows={4} />
       </DashboardLayout>
     );
   }
@@ -53,16 +60,15 @@ export default function CustomerDetail() {
   if (!customer) {
     return (
       <DashboardLayout>
-        <div className="text-center py-20 text-slate-400">Customer not found.</div>
+        <Breadcrumbs items={[{ label: 'Customers', to: '/customers' }, { label: 'Not found' }]} />
+        <EmptyState title="Customer not found" description="It may have been removed, or the link is incorrect." />
       </DashboardLayout>
     );
   }
 
   return (
     <DashboardLayout>
-      <div className="text-xs text-slate-400 mb-2">
-        <Link to="/customers" className="hover:underline">Customers</Link> / <b className="text-brand-600">{customerDisplayName(customer)}</b>
-      </div>
+      <Breadcrumbs items={[{ label: 'Customers', to: '/customers' }, { label: customerDisplayName(customer) }]} />
 
       <div className="flex items-center gap-4 mb-7">
         <div className="w-14 h-14 rounded-full bg-info-bg text-info flex items-center justify-center font-bold text-lg">
@@ -79,10 +85,10 @@ export default function CustomerDetail() {
       </div>
 
       <div className="grid grid-cols-[1fr_320px] gap-5">
-        <div className="bg-white border border-border rounded-2xl p-5">
+        <Card>
           <div className="text-[15px] font-bold mb-4">Accounts</div>
           {accounts.length === 0 ? (
-            <div className="text-center py-10 text-slate-400 text-sm">No accounts opened for this customer yet.</div>
+            <EmptyState icon={<IconAccounts size={18} />} title="No accounts opened for this customer yet." compact />
           ) : (
             <table className="w-full">
               <thead>
@@ -109,25 +115,16 @@ export default function CustomerDetail() {
               </tbody>
             </table>
           )}
-        </div>
+        </Card>
 
-        <div className="bg-white border border-border rounded-2xl p-5">
+        <Card>
           <div className="text-[15px] font-bold mb-4">Details</div>
           <InfoRow label="Customer Type" value={customer.customer_type} />
           <InfoRow label="KYC Tier" value={`Tier ${customer.kyc_tier}`} />
           <InfoRow label="Risk Rating" value={customer.risk_rating} />
           <InfoRow label="Created" value={formatDateTime(customer.created_at)} />
-        </div>
+        </Card>
       </div>
     </DashboardLayout>
-  );
-}
-
-function InfoRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex justify-between py-2.5 border-b border-slate-50 last:border-0 text-[12.5px]">
-      <span className="text-slate-500">{label}</span>
-      <span className="font-semibold">{value}</span>
-    </div>
   );
 }

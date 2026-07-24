@@ -1,5 +1,6 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './hooks/useAuth';
+import { ToastProvider } from './components/ui/Toast';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Customers from './pages/Customers';
@@ -10,6 +11,7 @@ import Transactions from './pages/Transactions';
 import TransactionDetail from './pages/TransactionDetail';
 import Payments from './pages/Payments';
 import PaymentDetail from './pages/PaymentDetail';
+import Approvals from './pages/Approvals';
 import Products from './pages/Products';
 import Ledger from './pages/Ledger';
 import Reconciliation from './pages/Reconciliation';
@@ -33,6 +35,7 @@ function AppRoutes() {
       <Route path="/transactions/:id" element={<RequireAuth><TransactionDetail /></RequireAuth>} />
       <Route path="/payments" element={<RequireAuth><Payments /></RequireAuth>} />
       <Route path="/payments/:id" element={<RequireAuth><PaymentDetail /></RequireAuth>} />
+      <Route path="/approvals" element={<RequireAuth><Approvals /></RequireAuth>} />
       <Route path="/products" element={<RequireAuth><Products /></RequireAuth>} />
       <Route path="/ledger" element={<RequireAuth><Ledger /></RequireAuth>} />
       <Route path="/reconciliation" element={<RequireAuth><Reconciliation /></RequireAuth>} />
@@ -46,7 +49,9 @@ export default function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <AppRoutes />
+        <ToastProvider>
+          <AppRoutes />
+        </ToastProvider>
       </AuthProvider>
     </BrowserRouter>
   );

@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import DashboardLayout from '../components/layout/DashboardLayout';
+import Breadcrumbs from '../components/ui/Breadcrumbs';
+import Card from '../components/ui/Card';
 import StatusPill from '../components/ui/StatusPill';
+import InfoRow from '../components/ui/InfoRow';
+import EmptyState from '../components/ui/EmptyState';
+import SkeletonRows from '../components/ui/SkeletonRows';
+import StepBar, { timelineSteps } from '../components/ui/StepBar';
 import * as api from '../lib/api';
 import { formatNaira, formatDateTime } from '../lib/format';
 
@@ -28,20 +34,32 @@ export default function PaymentDetail() {
     return () => { mounted = false; };
   }, [id]);
 
-  if (loading) return <DashboardLayout><div className="text-center py-20 text-slate-400">Loading payment…</div></DashboardLayout>;
-  if (error || !payment) return <DashboardLayout><div className="text-center py-20 text-slate-400">{error ?? 'Payment not found.'}</div></DashboardLayout>;
+  if (loading) {
+    return (
+      <DashboardLayout>
+        <Breadcrumbs items={[{ label: 'Payments', to: '/payments' }, { label: 'Loading…' }]} />
+        <SkeletonRows rows={4} />
+      </DashboardLayout>
+    );
+  }
+  if (error || !payment) {
+    return (
+      <DashboardLayout>
+        <Breadcrumbs items={[{ label: 'Payments', to: '/payments' }, { label: 'Not found' }]} />
+        <EmptyState title={error ?? 'Payment not found.'} />
+      </DashboardLayout>
+    );
+  }
 
-  const steps: { label: string; done: boolean }[] = [
+  const steps = timelineSteps([
     { label: 'Instructed', done: true },
     { label: 'Processing', done: payment.status === 'SETTLED' || payment.status === 'FAILED' || !!payment.processing_at },
     { label: 'Settled', done: payment.status === 'SETTLED' },
-  ];
+  ]);
 
   return (
     <DashboardLayout>
-      <div className="text-xs text-slate-400 mb-2">
-        <Link to="/payments" className="hover:underline">Payments</Link> / <b className="text-brand-600 font-mono">{payment.payment_reference}</b>
-      </div>
+      <Breadcrumbs items={[{ label: 'Payments', to: '/payments' }, { label: payment.payment_reference, mono: true }]} />
 
       <div className="flex items-start justify-between mb-6">
         <div>
@@ -54,19 +72,7 @@ export default function PaymentDetail() {
         <StatusPill status={payment.status} />
       </div>
 
-      <div className="flex items-center mb-7">
-        {steps.map((s, i) => (
-          <div key={s.label} className="flex items-center flex-1 last:flex-none">
-            <div className="flex items-center gap-2">
-              <div className={`w-6.5 h-6.5 rounded-full flex items-center justify-center text-[11px] font-bold ${s.done ? 'bg-success text-white' : 'bg-slate-200 text-slate-400'}`}>
-                {s.done ? '✓' : i + 1}
-              </div>
-              <span className="text-[12.5px] font-semibold">{s.label}</span>
-            </div>
-            {i < steps.length - 1 && <div className={`flex-1 h-[1.5px] mx-3 ${s.done ? 'bg-success' : 'bg-slate-200'}`} />}
-          </div>
-        ))}
-      </div>
+      <div className="mb-7"><StepBar steps={steps} /></div>
 
       {payment.status === 'FAILED' && payment.failure_reason && (
         <div className="bg-danger-bg text-danger text-sm rounded-xl px-4 py-3 mb-5 border border-red-100">
@@ -76,25 +82,25 @@ export default function PaymentDetail() {
 
       <div className="grid grid-cols-[1fr_320px] gap-5">
         <div>
-          <div className="bg-white border border-border rounded-2xl p-6 text-center mb-5">
+          <Card className="text-center mb-5">
             <div className="text-xs text-slate-500 mb-2">Amount</div>
             <div className="text-[36px] font-extrabold font-mono tracking-tight text-brand-600">{formatNaira(payment.amount_kobo)}</div>
             {payment.settlement_reference && (
               <div className="text-[11.5px] text-slate-400 font-mono mt-2">{payment.settlement_reference}</div>
             )}
-          </div>
+          </Card>
 
-          <div className="bg-white border border-border rounded-2xl p-5">
+          <Card>
             <div className="text-[15px] font-bold mb-3">Counterparty</div>
             <InfoRow label="Bank" value={payment.counterparty_bank_name} />
             <InfoRow label="Bank Code" value={payment.counterparty_bank_code} mono />
             <InfoRow label="Account Number" value={payment.counterparty_account_number} mono />
             {payment.counterparty_name && <InfoRow label="Account Name" value={payment.counterparty_name} />}
-          </div>
+          </Card>
         </div>
 
         <div>
-          <div className="bg-white border border-border rounded-2xl p-5 mb-4">
+          <Card className="mb-4">
             <div className="text-[15px] font-bold mb-3">Payment Details</div>
             <InfoRow label="Reference" value={payment.payment_reference} mono />
             <InfoRow label="Direction" value={payment.direction} />
@@ -104,26 +110,17 @@ export default function PaymentDetail() {
               <span className="text-slate-500">Status</span>
               <StatusPill status={payment.status} />
             </div>
-          </div>
+          </Card>
 
-          <div className="bg-white border border-border rounded-2xl p-5">
+          <Card>
             <div className="text-[15px] font-bold mb-3">Timeline</div>
             <InfoRow label="Instructed" value={formatDateTime(payment.instructed_at)} />
             {payment.processing_at && <InfoRow label="Processing" value={formatDateTime(payment.processing_at)} />}
             {payment.settled_at && <InfoRow label="Settled" value={formatDateTime(payment.settled_at)} />}
             {payment.failed_at && <InfoRow label="Failed" value={formatDateTime(payment.failed_at)} />}
-          </div>
+          </Card>
         </div>
       </div>
     </DashboardLayout>
-  );
-}
-
-function InfoRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
-  return (
-    <div className="flex justify-between py-2.5 border-b border-slate-50 last:border-0 text-[12.5px] gap-3">
-      <span className="text-slate-500 flex-shrink-0">{label}</span>
-      <span className={`font-semibold text-right truncate ${mono ? 'font-mono text-[11px]' : ''}`}>{value}</span>
-    </div>
   );
 }

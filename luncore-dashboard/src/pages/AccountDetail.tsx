@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import DashboardLayout from '../components/layout/DashboardLayout';
+import Breadcrumbs from '../components/ui/Breadcrumbs';
+import Card from '../components/ui/Card';
 import StatusPill from '../components/ui/StatusPill';
+import InfoRow from '../components/ui/InfoRow';
+import EmptyState from '../components/ui/EmptyState';
+import SkeletonRows from '../components/ui/SkeletonRows';
+import { IconTransactions } from '../components/ui/icons';
 import * as api from '../lib/api';
 import { formatNaira, formatDateTime } from '../lib/format';
 
@@ -38,14 +44,26 @@ export default function AccountDetail() {
     return () => { mounted = false; clearInterval(interval); };
   }, [id]);
 
-  if (loading) return <DashboardLayout><div className="text-center py-20 text-slate-400">Loading account…</div></DashboardLayout>;
-  if (!account) return <DashboardLayout><div className="text-center py-20 text-slate-400">Account not found.</div></DashboardLayout>;
+  if (loading) {
+    return (
+      <DashboardLayout>
+        <Breadcrumbs items={[{ label: 'Accounts', to: '/accounts' }, { label: 'Loading…' }]} />
+        <SkeletonRows rows={4} />
+      </DashboardLayout>
+    );
+  }
+  if (!account) {
+    return (
+      <DashboardLayout>
+        <Breadcrumbs items={[{ label: 'Accounts', to: '/accounts' }, { label: 'Not found' }]} />
+        <EmptyState title="Account not found" description="It may have been removed, or the link is incorrect." />
+      </DashboardLayout>
+    );
+  }
 
   return (
     <DashboardLayout>
-      <div className="text-xs text-slate-400 mb-2">
-        <Link to="/accounts" className="hover:underline">Accounts</Link> / <b className="text-brand-600 font-mono">{account.account_number}</b>
-      </div>
+      <Breadcrumbs items={[{ label: 'Accounts', to: '/accounts' }, { label: account.account_number, mono: true }]} />
 
       <div className="flex items-start justify-between mb-6">
         <div>
@@ -55,7 +73,7 @@ export default function AccountDetail() {
         <StatusPill status={account.status} />
       </div>
 
-      <div className="bg-white border border-border rounded-2xl p-6 mb-5 text-center">
+      <Card className="mb-5 text-center">
         <div className="text-xs text-slate-500 mb-2">Available Balance</div>
         <div className="text-[36px] font-extrabold font-mono tracking-tight text-brand-600">
           {balance ? formatNaira(balance.balance_kobo) : '—'}
@@ -63,13 +81,13 @@ export default function AccountDetail() {
         <div className="text-[11.5px] text-slate-400 mt-2">
           {balance ? `${balance.entry_count} settled entries` : ''} · computed live from the ledger, never stored
         </div>
-      </div>
+      </Card>
 
       <div className="grid grid-cols-2 gap-5">
-        <div className="bg-white border border-border rounded-2xl p-5">
+        <Card>
           <div className="text-[15px] font-bold mb-4">Ledger Entries</div>
           {entries.length === 0 ? (
-            <div className="text-center py-8 text-slate-400 text-sm">No entries posted yet.</div>
+            <EmptyState title="No entries posted yet." compact />
           ) : (
             <div className="space-y-0">
               {entries.map((e) => (
@@ -90,12 +108,12 @@ export default function AccountDetail() {
               ))}
             </div>
           )}
-        </div>
+        </Card>
 
-        <div className="bg-white border border-border rounded-2xl p-5">
+        <Card>
           <div className="text-[15px] font-bold mb-4">Transactions</div>
           {transactions.length === 0 ? (
-            <div className="text-center py-8 text-slate-400 text-sm">No transactions yet.</div>
+            <EmptyState icon={<IconTransactions size={18} />} title="No transactions yet." compact />
           ) : (
             <div className="space-y-0">
               {transactions.map((t) => (
@@ -112,33 +130,24 @@ export default function AccountDetail() {
               ))}
             </div>
           )}
-        </div>
+        </Card>
       </div>
 
       <div className="grid grid-cols-2 gap-5 mt-5">
-        <div className="bg-white border border-border rounded-2xl p-5">
+        <Card>
           <div className="text-[15px] font-bold mb-3">Limits</div>
           <InfoRow label="Balance Floor" value={formatNaira(account.balance_floor)} />
           <InfoRow label="Single Txn Limit" value={account.single_txn_limit ? formatNaira(account.single_txn_limit) : 'No limit'} />
           <InfoRow label="Daily Debit Limit" value={account.daily_debit_limit ? formatNaira(account.daily_debit_limit) : 'No limit'} />
           <InfoRow label="Balance Ceiling" value={account.balance_ceiling ? formatNaira(account.balance_ceiling) : 'No ceiling'} />
-        </div>
-        <div className="bg-white border border-border rounded-2xl p-5">
+        </Card>
+        <Card>
           <div className="text-[15px] font-bold mb-3">Details</div>
           <InfoRow label="Account ID" value={account.id} mono />
           <InfoRow label="Product ID" value={account.product_id} mono />
           <InfoRow label="Opened" value={formatDateTime(account.opened_at)} />
-        </div>
+        </Card>
       </div>
     </DashboardLayout>
-  );
-}
-
-function InfoRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
-  return (
-    <div className="flex justify-between py-2.5 border-b border-slate-50 last:border-0 text-[12.5px] gap-3">
-      <span className="text-slate-500 flex-shrink-0">{label}</span>
-      <span className={`font-semibold text-right truncate ${mono ? 'font-mono text-[11px]' : ''}`}>{value}</span>
-    </div>
   );
 }

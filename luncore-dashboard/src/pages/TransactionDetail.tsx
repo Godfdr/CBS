@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import DashboardLayout from '../components/layout/DashboardLayout';
+import Breadcrumbs from '../components/ui/Breadcrumbs';
+import Card from '../components/ui/Card';
 import StatusPill from '../components/ui/StatusPill';
+import InfoRow from '../components/ui/InfoRow';
+import EmptyState from '../components/ui/EmptyState';
+import SkeletonRows from '../components/ui/SkeletonRows';
+import StepBar, { timelineSteps } from '../components/ui/StepBar';
 import * as api from '../lib/api';
 import { formatNaira, formatDateTime } from '../lib/format';
 
@@ -39,20 +45,32 @@ export default function TransactionDetail() {
     return () => { mounted = false; };
   }, [id]);
 
-  if (loading) return <DashboardLayout><div className="text-center py-20 text-slate-400">Loading transaction…</div></DashboardLayout>;
-  if (error || !txn) return <DashboardLayout><div className="text-center py-20 text-slate-400">{error ?? 'Transaction not found.'}</div></DashboardLayout>;
+  if (loading) {
+    return (
+      <DashboardLayout>
+        <Breadcrumbs items={[{ label: 'Transactions', to: '/transactions' }, { label: 'Loading…' }]} />
+        <SkeletonRows rows={4} />
+      </DashboardLayout>
+    );
+  }
+  if (error || !txn) {
+    return (
+      <DashboardLayout>
+        <Breadcrumbs items={[{ label: 'Transactions', to: '/transactions' }, { label: 'Not found' }]} />
+        <EmptyState title={error ?? 'Transaction not found.'} />
+      </DashboardLayout>
+    );
+  }
 
-  const steps: { label: string; done: boolean }[] = [
+  const steps = timelineSteps([
     { label: 'Initiated', done: true },
     { label: 'Entries Posted', done: txn.status === 'SETTLED' || txn.status === 'FAILED' },
     { label: 'Settled', done: txn.status === 'SETTLED' },
-  ];
+  ]);
 
   return (
     <DashboardLayout>
-      <div className="text-xs text-slate-400 mb-2">
-        <Link to="/transactions" className="hover:underline">Transactions</Link> / <b className="text-brand-600">{txn.type} — {txn.id.slice(0, 8)}</b>
-      </div>
+      <Breadcrumbs items={[{ label: 'Transactions', to: '/transactions' }, { label: `${txn.type} — ${txn.id.slice(0, 8)}` }]} />
 
       <div className="flex items-start justify-between mb-6">
         <div>
@@ -65,19 +83,7 @@ export default function TransactionDetail() {
         <StatusPill status={txn.status} />
       </div>
 
-      <div className="flex items-center mb-7">
-        {steps.map((s, i) => (
-          <div key={s.label} className="flex items-center flex-1 last:flex-none">
-            <div className="flex items-center gap-2">
-              <div className={`w-6.5 h-6.5 rounded-full flex items-center justify-center text-[11px] font-bold ${s.done ? 'bg-success text-white' : 'bg-slate-200 text-slate-400'}`}>
-                {s.done ? '✓' : i + 1}
-              </div>
-              <span className="text-[12.5px] font-semibold">{s.label}</span>
-            </div>
-            {i < steps.length - 1 && <div className={`flex-1 h-[1.5px] mx-3 ${s.done ? 'bg-success' : 'bg-slate-200'}`} />}
-          </div>
-        ))}
-      </div>
+      <div className="mb-7"><StepBar steps={steps} /></div>
 
       {txn.status === 'FAILED' && txn.failure_reason && (
         <div className="bg-danger-bg text-danger text-sm rounded-xl px-4 py-3 mb-5 border border-red-100">
@@ -111,17 +117,17 @@ export default function TransactionDetail() {
             </div>
           </div>
 
-          <div className="bg-white border border-border rounded-2xl p-5">
+          <Card>
             <div className="text-[15px] font-bold mb-3">Event Stream</div>
             <InfoRow label="Stream" value={`transaction-${txn.id}`} mono />
             <InfoRow label="TransactionInitiated" value={`v1 · ${formatDateTime(txn.initiated_at)}`} mono />
             {txn.settled_at && <InfoRow label="TransactionProcessing" value="v2" mono />}
             {txn.settled_at && <InfoRow label="TransactionSettled" value={`v${txn.version} · ${formatDateTime(txn.settled_at)}`} mono />}
-          </div>
+          </Card>
         </div>
 
         <div>
-          <div className="bg-white border border-border rounded-2xl p-5 mb-4">
+          <Card className="mb-4">
             <div className="text-[15px] font-bold mb-3">Transaction Details</div>
             <InfoRow label="Reference" value={txn.id.slice(0, 12)} mono />
             <InfoRow label="Type" value={txn.type} />
@@ -131,25 +137,16 @@ export default function TransactionDetail() {
               <span className="text-slate-500">Status</span>
               <StatusPill status={txn.status} />
             </div>
-          </div>
+          </Card>
 
-          <div className="bg-white border border-border rounded-2xl p-5">
+          <Card>
             <div className="text-[15px] font-bold mb-3">Compliance</div>
             <div className="flex justify-between py-2 text-[12.5px]"><span className="text-slate-500">KYC Status</span><StatusPill status="VERIFIED" /></div>
             <div className="flex justify-between py-2 text-[12.5px]"><span className="text-slate-500">AML Screening</span><StatusPill status="PASSED" /></div>
             <div className="flex justify-between py-2 text-[12.5px]"><span className="text-slate-500">Sanctions Check</span><StatusPill status="PASSED" /></div>
-          </div>
+          </Card>
         </div>
       </div>
     </DashboardLayout>
-  );
-}
-
-function InfoRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
-  return (
-    <div className="flex justify-between py-2.5 border-b border-slate-50 last:border-0 text-[12.5px] gap-3">
-      <span className="text-slate-500 flex-shrink-0">{label}</span>
-      <span className={`font-semibold text-right truncate ${mono ? 'font-mono text-[11px]' : ''}`}>{value}</span>
-    </div>
   );
 }
